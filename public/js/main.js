@@ -1,0 +1,344 @@
+﻿import { api, ApiError } from './api.js';
+import { esc, icon, toast, copy } from './ui.js';
+import { store, set, parseRoute, setSnap, loadView, setRerender } from './store.js';
+import {
+  boardView, teamView, submissionsView, chatView,
+  bindWorkspace, refreshSnapshot, refreshSubmissions, errText
+} from './views.js';
+
+const app = document.getElementById('app');
+
+/* ── boot ──────────────────────────────────────────────────── */
+
+async function boot() {
+  app.innerHTML = '<div class="loading">正在打开…</div>';
+  try {
+    const me = await api.me();
+    store.user = me.user;
+    store.groups = me.groups || [];
+  } catch (err) {
+    if (!(err instanceof ApiError) || err.status !== 401) console.error(err);
+    store.user = null;
+  }
+  setRerender(render);
+  await route();
+  window.addEventListener('hashchange', route);
+}
+
+async function route() {
+  const r = parseRoute();
+  if (!store.user) {
+    store.route = 'auth';
+    return render();
+  }
+  if (!r.groupId) {
+    // Returning users: jump to their last group when possible.
+    if (store.groups.length === 1) return (location.hash = `#/g/${store.groups[0].id}/board`);
+    store.route = 'groups';
+    render();
+    return;
+  }
+  if (store.groupId === r.groupId && store.snap) {
+    loadView(r.view);
+    render();
+    return;
+  }
+  store.groupId = r.groupId;
+  store.view = r.view || 'board';
+  store.expanded = new Set();
+  store.submissions = [];
+  store.route = 'workspace';
+  render();
+  try {
+    const snap = await refreshSnapshot();
+    if (!snap) throw new Error('无法读取这个小组');
+    await Promise.all([refreshSubmissions().catch(() => {}), loadRepo().catch(() => {})]);
+    render();
+    afterRender();
+  } catch (err) {
+    toast(errText(err), 'bad');
+    location.hash = '#/groups';
+  }
+}
+
+async function loadRepo() {
+  try {
+    const r = await api.repo(store.groupId);
+    store.repoInfo = r.repo;
+    if (r.repo && !store.repo) store.repo = `${r.repo.owner}/${r.repo.repo}`;
+  } catch { /* repo validation is optional */ }
+}
+
+/* ── render ────────────────────────────────────────────────── */
+
+function render() {
+  if (store.route === 'auth') return renderAuth();
+  if (store.route === 'groups') return renderGroups();
+  if (!store.snap) { app.innerHTML = '<div class="loading">读取小组…</div>'; return; }
+  renderWorkspace();
+  afterRender();
+}
+
+
+/* auth screen */
+function renderAuth() {
+  const signup = store.authTab !== 'login';
+  app.innerHTML = `
+    <div class="auth">
+      <aside class="auth-side">
+        <div class="brand">
+          <span class="mark">${icon('lanes', 18)}</span>
+          <span class="names"><b>TeamWork LaneKeeper</b><span>小组作业管家</span></span>
+        </div>
+        <div class="auth-copy">
+          <h1>一人一份分工，<br />合起来是一份作业。</h1>
+          <p>把作业要求拆成每个人负责的子任务，全员确认后发布，每份任务带上文件边界与一段可粘贴给 AI 的提示词。</p>
+          <ol class="auth-steps">
+            <li><b>01</b><span>注册，新建小组或凭邀请码加入。</span></li>
+            <li><b>02</b><span>按人数拆分，每人改自己那份。</span></li>
+            <li><b>03</b><span>全员确认，组长发布，生成提示词。</span></li>
+            <li><b>04</b><span>提交到公开仓库，检查缺口与截止。</span></li>
+          </ol>
+        </div>
+        <div class="auth-foot">一个网页就够了 · 数据存在你自己的服务器上</div>
+      </aside>
+      <main class="auth-main">
+        <div class="auth-card">
+          <h2>${signup ? '注册' : '登录'}</h2>
+          <p class="sub">${signup ? '组员注册后用邀请码加入；新建小组的人自动成为组长。' : '用邮箱登录。第一次使用先注册。'}</p>
+          <div class="tabs" role="tablist">
+            <button type="button" data-auth-tab="login" class="${!signup ? 'on' : ''}">登录</button>
+            <button type="button" data-auth-tab="register" class="${signup ? 'on' : ''}">注册</button>
+          </div>
+          <form class="auth-form ${!signup ? 'on' : ''}" data-auth-form="login">
+            <div class="field"><label>邮箱</label><input class="input" name="email" type="email" autocomplete="username" required /></div>
+            <div class="field"><label>密码</label><input class="input" name="password" type="password" autocomplete="current-password" required minlength="8" /></div>
+            <div class="error-text" hidden></div>
+            <button class="btn primary auth-submit" type="submit">登录</button>
+          </form>
+          <form class="auth-form ${signup ? 'on' : ''}" data-auth-form="register">
+            <div class="field"><label>名字</label><input class="input" name="name" required maxlength="24" autocomplete="name" /></div>
+            <div class="field"><label>邮箱</label><input class="input" name="email" type="email" autocomplete="username" required /></div>
+            <div class="field"><label>分工 <span class="hint">选填</span></label><input class="input" name="role" maxlength="24" placeholder="例：前端 / UI" /></div>
+            <div class="field"><label>密码 <span class="hint">至少 8 位</span></label><input class="input" name="password" type="password" autocomplete="new-password" required minlength="8" /></div>
+            <div class="error-text" hidden></div>
+            <button class="btn primary auth-submit" type="submit">注册</button>
+          </form>
+          <p class="auth-legal">继续即表示你同意只在这个小组内使用彼此的数据。密码只保存哈希，不保存明文。</p>
+        </div>
+      </main>
+    </div>`;
+
+  app.querySelectorAll('[data-auth-tab]').forEach(b => b.addEventListener('click', () => {
+    store.authTab = b.dataset.authTab;
+    renderAuth();
+  }));
+  app.querySelectorAll('[data-auth-form]').forEach(form => form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const kind = form.dataset.authForm;
+    const fd = new FormData(form);
+    const errBox = form.querySelector('.error-text');
+    errBox.hidden = true;
+    const btn = form.querySelector('button[type="submit"]');
+    btn.disabled = true;
+    try {
+      const res = kind === 'login'
+        ? await api.login({ email: fd.get('email'), password: fd.get('password') })
+        : await api.register({ name: fd.get('name'), email: fd.get('email'), role: fd.get('role'), password: fd.get('password') });
+      store.user = res.user;
+      const me = await api.me();
+      store.groups = me.groups || [];
+      await route();
+    } catch (err) {
+      errBox.textContent = errText(err);
+      errBox.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  }));
+}
+
+/* group picker */
+function renderGroups() {
+  const groups = store.groups;
+  app.innerHTML = `
+    <div class="picker">
+      <div class="brand" style="margin-bottom:34px">
+        <span class="mark">${icon('lanes', 18)}</span>
+        <span class="names"><b>TeamWork LaneKeeper</b><span>${esc(store.user.name)} · ${esc(store.user.email)}</span></span>
+        <span class="grow"></span>
+        <button class="btn ghost sm" type="button" data-logout>${icon('logout', 12)}退出</button>
+      </div>
+      <h1>选择小组</h1>
+      <p class="sub">你已经在这些小组里。也可以新建一个，或凭邀请码加入别的小组。</p>
+      ${groups.length ? `<div class="group-list">
+        ${groups.map(g => `
+          <button class="group-item" type="button" data-group="${esc(g.id)}">
+            <span class="avatar" aria-hidden="true">${esc(g.name.slice(0, 1))}</span>
+            <span class="gi-main"><b>${esc(g.name)}</b><span>${g.leader ? '组长' : '组员'}${g.role ? ' · ' + esc(g.role) : ''}</span></span>
+            <span class="gi-state">${g.status === 'published' ? '已发布' : g.status === 'confirmed' ? '待发布' : '草拟中'}</span>
+            ${icon('arrow', 14)}
+          </button>`).join('')}
+      </div>` : '<div class="empty" style="border-top:1px solid var(--hair);border-bottom:1px solid var(--hair);margin-bottom:24px">还没有小组。</div>'}
+
+      <div class="tabs" style="margin-top:8px">
+        <button type="button" class="${store.pickTab !== 'join' ? 'on' : ''}" data-pick-tab="create">新建小组</button>
+        <button type="button" class="${store.pickTab === 'join' ? 'on' : ''}" data-pick-tab="join">加入小组</button>
+      </div>
+      <form class="${store.pickTab === 'join' ? 'auth-form' : 'auth-form on'}" data-pick-form="create">
+        <div class="field"><label>小组名称</label><input class="input" name="name" required maxlength="40" placeholder="例：第 5 组 · 作业管家" /></div>
+        <div class="field"><label>作业要求 <span class="hint">粘贴原始要求，至少 20 字</span></label><textarea class="textarea" name="brief" rows="6" required placeholder="把老师给的作业要求整段粘贴进来…"></textarea></div>
+        <div class="row">
+          <div class="field grow"><label>截止时间</label><input class="input" type="datetime-local" name="deadline" /></div>
+          <div class="field" style="width:110px"><label>计划人数</label><input class="input" type="number" min="1" max="12" name="planSize" value="5" /></div>
+        </div>
+        <div class="field"><label>公开仓库 <span class="hint">选填，之后也能填</span></label><input class="input mono" name="repo" placeholder="owner/repo" /></div>
+        <div class="error-text" hidden></div>
+        <button class="btn primary wide" type="submit">创建小组</button>
+      </form>
+      <form class="${store.pickTab === 'join' ? 'auth-form on' : 'auth-form'}" data-pick-form="join">
+        <div class="field"><label>邀请码</label><input class="input mono" name="code" required maxlength="6" placeholder="6 位邀请码" style="letter-spacing:.2em;text-transform:uppercase" /></div>
+        <div class="error-text" hidden></div>
+        <button class="btn primary wide" type="submit">加入</button>
+      </form>
+    </div>`;
+
+  app.querySelectorAll('[data-group]').forEach(b => b.addEventListener('click', () => {
+    location.hash = `#/g/${b.dataset.group}/board`;
+  }));
+  app.querySelectorAll('[data-pick-tab]').forEach(b => b.addEventListener('click', () => {
+    store.pickTab = b.dataset.pickTab;
+    renderGroups();
+  }));
+  const logout = app.querySelector('[data-logout]');
+  if (logout) logout.addEventListener('click', async () => {
+    await api.logout().catch(() => {});
+    store.user = null;
+    store.groups = [];
+    store.authTab = 'login';
+    store.route = 'auth';
+    renderAuth();
+  });
+  app.querySelectorAll('[data-pick-form]').forEach(form => form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const kind = form.dataset.pickForm;
+    const fd = new FormData(form);
+    const errBox = form.querySelector('.error-text');
+    errBox.hidden = true;
+    try {
+      let groupId;
+      if (kind === 'create') {
+        const payload = {
+          name: String(fd.get('name') || '').trim(),
+          brief: String(fd.get('brief') || '').trim(),
+          deadline: fd.get('deadline') ? new Date(String(fd.get('deadline'))).toISOString() : null,
+          planSize: Number(fd.get('planSize')) || 5,
+          repo: String(fd.get('repo') || '').trim()
+        };
+        const res = await api.createGroup(payload);
+        groupId = res.group.id;
+        await api.split(groupId).catch(() => {});
+      } else {
+        const res = await api.joinGroup({ code: String(fd.get('code') || '').trim() });
+        groupId = res.group.id;
+      }
+      const me = await api.me();
+      store.user = me.user;
+      store.groups = me.groups || [];
+      location.hash = `#/g/${groupId}/board`;
+      if (store.groupId === groupId) await route();
+    } catch (err) {
+      errBox.textContent = errText(err);
+      errBox.hidden = false;
+    }
+  }));
+}
+
+/* workspace shell */
+function renderWorkspace() {
+  const snap = store.snap;
+  const { group, project, me, stats, reminder } = snap;
+  const views = [
+    ['board', '分工板', 'board', snap.tasks.length],
+    ['team', '小组', 'team', snap.members.length],
+    ['submissions', '提交', 'commit', stats.submissions],
+    ['chat', '对话', 'chat', null]
+  ];
+  const level = reminder?.level || '';
+  app.innerHTML = `
+    <div class="app-shell">
+      <aside class="rail">
+        <div class="brand">
+          <span class="mark">${icon('lanes', 18)}</span>
+          <span class="names"><b>LaneKeeper</b><span>${esc(group.name)}</span></span>
+        </div>
+        <nav class="rail-nav" aria-label="主导航">
+          <div class="label">工作台</div>
+          ${views.map(([view, label, ic, count]) => `
+            <a href="#/g/${esc(group.id)}/${view}" data-nav="${view}" ${store.view === view ? 'aria-current="page"' : ''}>
+              ${icon(ic, 15)}${label}${count != null ? `<span class="count">${count}</span>` : ''}
+            </a>`).join('')}
+        </nav>
+        <div class="rail-foot">
+          <div class="rail-meta">${project.status === 'published' ? `已发布 ${esc(project.promptVersion || '')}` : '草拟中'}<br />${esc(store.groups.find(g => g.id === group.id)?.role || me.role || '')}</div>
+          <div class="rail-user">
+            <span class="avatar" aria-hidden="true">${esc(me.name.slice(0, 1))}</span>
+            <span class="who"><b>${esc(me.name)}${me.isLeader ? ' · 组长' : ''}</b><span>${esc(store.user?.email || '')}</span></span>
+          </div>
+          <div class="rail-actions">
+            <button class="btn ghost sm grow" type="button" data-shell="switch">${icon('board', 12)}切换小组</button>
+            <button class="btn ghost sm" type="button" data-shell="logout" title="退出登录">${icon('logout', 12)}</button>
+          </div>
+        </div>
+      </aside>
+
+      <div class="main">
+        <header class="topbar">
+          <div class="t-title">
+            <b>${esc(project.name || group.name)}</b>
+            <span>${me.isLeader ? '组长' : '组员'} · ${snap.members.length} 人 · ${snap.tasks.length} 份任务</span>
+          </div>
+          <div class="top-actions">
+            ${reminder?.label ? `<span class="deadline ${esc(level)}" title="截止时间">${icon('clock', 13)}<span>截止</span><b>${esc(reminder.label)}</b></span>` : ''}
+            ${project.status === 'published' ? '<span class="stat">已发布</span>' : `<span class="stat"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认</span>`}
+          </div>
+        </header>
+        <div class="content" id="view-root"></div>
+      </div>
+    </div>`;
+
+  const root = document.getElementById('view-root');
+  const viewHtml = store.view === 'team' ? teamView(snap)
+    : store.view === 'submissions' ? submissionsView(snap)
+    : store.view === 'chat' ? chatView(snap)
+    : boardView(snap);
+  root.innerHTML = viewHtml;
+
+  if (!root.dataset.bound) {
+    root.dataset.bound = '1';
+    bindWorkspace(root);
+  }
+  root.querySelectorAll('[data-nav]').forEach(a => a.addEventListener('click', () => {
+    store.expanded = new Set();
+    loadView(a.dataset.nav);
+  }));
+  app.querySelectorAll('[data-shell="switch"]').forEach(b => b.addEventListener('click', () => { location.hash = '#/groups'; }));
+  app.querySelectorAll('[data-shell="logout"]').forEach(b => b.addEventListener('click', async () => {
+    await api.logout().catch(() => {});
+    store.user = null; store.groups = []; store.snap = null; store.groupId = null;
+    store.authTab = 'login'; store.route = 'auth'; renderAuth();
+  }));
+}
+
+function afterRender() {
+  if (store.view === 'chat') {
+    const log = document.getElementById('chat-log');
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+  const repoStatus = document.getElementById('repo-status');
+  if (repoStatus && store.repoInfo) {
+    repoStatus.textContent = `已连接 ${store.repoInfo.owner}/${store.repoInfo.repo} · 默认分支 ${store.repoInfo.defaultBranch}`;
+  }
+}
+
+boot();

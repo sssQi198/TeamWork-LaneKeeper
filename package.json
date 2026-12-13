@@ -1,0 +1,16 @@
+{
+  "name": "teamwork-lanekeeper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TeamWork LaneKeeper — group assignment manager: split a brief into owned tasks, require everyone's confirmation, publish per-member AI prompts, check submissions, remind before the deadline.",
+  "type": "module",
+  "engines": {
+    "node": ">=18.17"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "test": "node scripts/test.mjs"
+  },
+  "dependencies": {}
+}

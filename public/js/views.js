@@ -1,6 +1,19 @@
-﻿import { api, ApiError } from './api.js';
+import { api, ApiError } from './api.js';
 import { esc, icon, raw, toast, copy, openModal, confirmModal } from './ui.js';
-import { store, set, setSnap, toggleTask, rerender } from './store.js';
+import { store, set, setSnap, toggleTask, rerender, mergeGroupMessages } from './store.js';
+import { chatSession } from './chat-session.js';
+import { createChatDelivery } from './chat-delivery.js';
+
+const chatDelivery = createChatDelivery({
+  session: chatSession,
+  sendMessage: (...args) => api.sendMessage(...args),
+  onMessages(uid, gid, messages, version) {
+    if (store.user?.id === uid && store.workspaceVersion === version) receiveChatMessages(gid, messages);
+  },
+  onChange(uid, gid) {
+    if (store.user?.id === uid && store.groupId === gid) updateChatLog({ scrollToBottom: false });
+  }
+});
 
 /* ── helpers ───────────────────────────────────────────────── */
 
@@ -346,8 +359,12 @@ function timeAgo(iso) {
 
 /* ── chat ──────────────────────────────────────────────────── */
 
+let historyRequest = null;
+
 export function chatView(snap) {
-  const { messages, stats, project, tasks } = snap;
+  const { stats, project } = snap;
+  const local = chatSession.get(store.user.id, snap.group.id);
+  const messages = visibleChatMessages(snap);
   return `
     <section>
       <div class="page-head">
@@ -356,16 +373,19 @@ export function chatView(snap) {
       </div>
       <div class="chat">
         <div class="chat-main">
-          <div class="chat-log" id="chat-log">
+          <p class="tiny faint" id="chat-sync-status" role="status">正在连接消息同步…</p>
+          <div class="chat-history-controls" id="chat-history-controls">${historyControls(snap.messageHistory)}</div>
+          <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-relevant="additions">
             ${messages.map(messageView).join('') || '<div class="empty">还没有消息。可以问管家：“谁还没确认？”</div>'}
           </div>
           <form class="chat-compose" data-form="chat">
-            <textarea name="text" rows="2" placeholder="说点什么，或 @管家 提问" aria-label="消息"></textarea>
+            <textarea name="text" rows="2" maxlength="2000" data-chat-user="${esc(store.user.id)}" data-chat-group="${esc(snap.group.id)}" placeholder="说点什么，或 @管家 提问" aria-label="消息">${esc(local.draft)}</textarea>
             <div class="chat-actions">
               <button class="btn ghost sm" type="button" data-action="mention-agent">${icon('at', 12)}管家</button>
               <button class="btn primary sm" type="submit">发送</button>
             </div>
           </form>
+          <p class="chat-draft-status tiny faint" id="chat-draft-status" role="status">${esc(chatSession.warning() || '草稿保存在当前浏览器，退出登录时清除。')}</p>
         </div>
         <aside class="chat-aside">
           <div>
@@ -391,16 +411,176 @@ export function chatView(snap) {
     </section>`;
 }
 
+function visibleChatMessages(snap) {
+  const uid = store.user.id, gid = snap.group.id;
+  chatSession.reconcile(uid, gid, snap.messages);
+  const entries = chatSession.get(uid, gid).outbox;
+  const result = snap.messages.map(message => ({ ...message,
+    delivery: message.authorId === uid ? entries.find(entry => entry.clientMessageId === message.clientMessageId) : null
+  }));
+  for (const entry of entries) {
+    if (result.some(message => message.authorId === uid &&
+      (message.clientMessageId === entry.clientMessageId || message.id === entry.serverMessageId))) continue;
+    result.push({ ...(entry.serverMessage || {}), id: entry.serverMessageId || `local_${entry.clientMessageId}`,
+      authorId: uid, authorName: entry.authorName || store.user.name || '我', text: entry.text,
+      at: entry.serverMessage?.at || entry.at, agent: false, delivery: entry });
+  }
+  return result.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+}
+
+/** Update only the log: incoming messages must not erase the compose draft or its focus. */
+export function receiveChatMessages(groupId, messages, options = {}) {
+  if (!store.user || store.snap?.group.id !== groupId || store.groupId !== groupId) return;
+  const receiptsChanged = chatSession.reconcile(store.user.id, groupId, messages);
+  const changed = mergeGroupMessages(groupId, messages, { prepend: Boolean(options.prependHistory) });
+  if (changed || receiptsChanged) updateChatLog(options);
+}
+
+function captureChatAnchor(log) {
+  if (!log.getBoundingClientRect || !log.querySelectorAll) return null;
+  const top = log.getBoundingClientRect().top;
+  const node = [...log.querySelectorAll('[data-message-id]')].find(item => item.getBoundingClientRect().bottom > top);
+  return node ? { id: node.dataset.messageId, offset: node.getBoundingClientRect().top - top } : null;
+}
+
+function restoreChatAnchor(log, anchor) {
+  if (!anchor || !log.querySelectorAll || !log.getBoundingClientRect) return false;
+  const node = [...log.querySelectorAll('[data-message-id]')].find(item => item.dataset.messageId === anchor.id);
+  if (!node) return false;
+  log.scrollTop += node.getBoundingClientRect().top - log.getBoundingClientRect().top - anchor.offset;
+  return true;
+}
+
+function updateChatLog({ scrollToBottom = false, prependHistory = false } = {}) {
+  if (store.route !== 'workspace' || store.view !== 'chat' || !store.snap || !store.user) return;
+  const log = document.getElementById('chat-log');
+  if (!log) return;
+  const previousTop = log.scrollTop, previousHeight = log.scrollHeight;
+  const nearBottom = log.scrollHeight - log.clientHeight - previousTop < 64;
+  const anchor = prependHistory || !nearBottom ? captureChatAnchor(log) : null;
+  const messages = visibleChatMessages(store.snap);
+  log.innerHTML = messages.map(messageView).join('') || '<div class="empty">还没有消息。</div>';
+  if (scrollToBottom || (nearBottom && !prependHistory)) log.scrollTop = log.scrollHeight;
+  else if (!restoreChatAnchor(log, anchor)) {
+    log.scrollTop = prependHistory ? previousTop + log.scrollHeight - previousHeight : previousTop;
+  }
+}
+
+function historyControls(history) {
+  if (!history?.hasMore) return '<span class="tiny faint" role="status">已到最早消息</span>';
+  return `<button type="button" class="btn ghost sm" data-load-history ${history.loading ? 'disabled' : ''}>${history.loading ? '正在加载…' : history.error ? '重试加载更早消息' : '加载更早消息'}</button>
+    <span class="tiny${history.error ? ' history-error' : ' faint'}" role="status">${esc(history.error || '')}</span>`;
+}
+
+function updateHistoryControls() {
+  if (store.route !== 'workspace' || store.view !== 'chat') return;
+  const controls = document.getElementById('chat-history-controls');
+  if (controls) controls.innerHTML = historyControls(store.snap?.messageHistory);
+}
+
+export function cancelChatHistory() {
+  const request = historyRequest;
+  historyRequest = null;
+  if (!request) return;
+  clearTimeout(request.timeout);
+  request.controller.abort();
+  request.history.loading = false;
+  updateHistoryControls();
+}
+
+export async function loadOlderMessages() {
+  const user = store.user, gid = store.groupId, version = store.workspaceVersion;
+  const history = store.snap?.messageHistory;
+  if (!user || store.route !== 'workspace' || store.view !== 'chat' ||
+      store.snap?.group.id !== gid || !history?.hasMore || history.loading) return;
+  cancelChatHistory();
+  const request = { user, gid, history, controller: new AbortController() };
+  historyRequest = request;
+  const isCurrent = () => historyRequest === request && store.user === user &&
+    store.groupId === gid && store.workspaceVersion === version &&
+    store.snap?.messageHistory === history && store.route === 'workspace' && store.view === 'chat';
+  history.loading = true; history.error = '';
+  updateHistoryControls();
+  request.timeout = setTimeout(() => request.controller.abort(), 15000);
+  try {
+    const page = await api.messageHistoryPage(gid, history.beforeId, request.controller.signal);
+    if (!isCurrent()) return;
+    if (!Array.isArray(page?.messages) || typeof page.hasMore !== 'boolean' ||
+        (page.hasMore && (!page.previousCursor || page.previousCursor === history.beforeId))) {
+      throw new Error('历史消息响应无效，请重试');
+    }
+    history.beforeId = page.previousCursor ?? history.beforeId;
+    history.hasMore = page.hasMore;
+    receiveChatMessages(gid, page.messages, { prependHistory: true });
+  } catch (error) {
+    if (isCurrent()) history.error = error.name === 'AbortError' ? '加载超时，请重试。'
+      : error.code === 'invalid_cursor' ? '历史定位已失效，请刷新页面后重试。' : errText(error);
+  } finally {
+    clearTimeout(request.timeout);
+    if (historyRequest === request) {
+      historyRequest = null;
+      history.loading = false;
+      updateHistoryControls();
+    }
+  }
+}
+
+function updateDraftStatus() {
+  const node = document.getElementById('chat-draft-status');
+  if (node) node.textContent = chatSession.warning() || '草稿保存在当前浏览器，退出登录时清除。';
+}
+
+export function saveChatDraft() {
+  const textarea = document.querySelector?.('.chat-compose textarea');
+  const uid = textarea?.dataset?.chatUser, gid = textarea?.dataset?.chatGroup;
+  // DOM identity, not current route: navigation may already have changed store.groupId.
+  if (uid && gid && store.user?.id === uid) {
+    chatSession.setDraft(uid, gid, textarea.value); updateDraftStatus();
+  }
+}
+
+export function restoreChatCompose() {
+  if (!store.user || store.route !== 'workspace' || store.view !== 'chat' || !store.snap) return;
+  const textarea = document.querySelector?.('.chat-compose textarea');
+  if (textarea) {
+    textarea.value = chatSession.get(store.user.id, store.groupId).draft;
+    if (textarea.dataset) {
+      textarea.dataset.chatUser = store.user.id; textarea.dataset.chatGroup = store.groupId;
+    }
+  }
+  updateDraftStatus();
+}
+
+export function clearChatSession(uid) {
+  cancelChatHistory();
+  chatDelivery.reset();
+  return chatSession.clearUser(uid);
+}
+
 function messageView(m) {
   const mine = m.authorId === store.user?.id;
   return `
-    <div class="msg ${m.agent ? 'agent' : ''} ${mine ? 'me' : ''}">
+    <div class="msg ${m.agent ? 'agent' : ''} ${mine ? 'me' : ''}" data-message-id="${esc(m.id)}">
       ${m.agent ? `<span class="avatar" aria-hidden="true">${icon('lanes', 12)}</span>` : `<span class="avatar" aria-hidden="true">${esc((m.authorName || '?').slice(0, 1))}</span>`}
       <div class="bubble">
         <div class="meta"><b>${esc(m.authorName)}</b>${m.agent ? '<span>· 管家</span>' : ''}<span>${esc(timeAgo(m.at))}</span></div>
         <div class="body">${linkify(esc(m.text))}</div>
+        ${mine ? deliveryView(m.delivery) : ''}
       </div>
     </div>`;
+}
+
+function deliveryView(entry) {
+  if (!entry) return '<div class="delivery-state">已发送</div>';
+  const id = esc(entry.clientMessageId);
+  if (entry.status === 'sending') return `<div class="delivery-state" role="status">${entry.serverMessageId ? '消息已发送，正在核对结果…' : '发送中…'}</div>`;
+  if (entry.status === 'failed') return `<div class="delivery-state failed" role="status">${esc(entry.error || '发送失败，内容已保留。')}
+    ${entry.retryable === false ? '' : `<button type="button" class="btn ghost sm" data-retry-chat="${id}">重试发送</button>`}
+    <button type="button" class="btn ghost sm" data-copy-chat="${id}">复制内容</button></div>`;
+  const agent = entry.agentStatus === 'failed' ? ` · 管家回答失败：${esc(entry.agentError || '请稍后重新提问；原消息已保存。')}`
+    : entry.agentStatus === 'pending' ? ' · 管家回答中…'
+    : entry.agentStatus === 'unknown' ? ' · 管家回复状态尚未确认，可等待同步或稍后查看' : '';
+  return `<div class="delivery-state${entry.agentStatus === 'failed' ? ' failed' : ''}">已发送${agent}</div>`;
 }
 
 function linkify(text) {
@@ -464,18 +644,23 @@ export function openTaskEditor(snap, task) {
 /* ── snapshot + state orchestration ───────────────────────── */
 
 export async function refreshSnapshot() {
-  if (!store.groupId) return;
-  const snap = await api.snapshot(store.groupId);
+  const gid = store.groupId, version = store.workspaceVersion, user = store.user;
+  if (!gid || !user) return;
+  const snap = await api.snapshot(gid);
+  if (store.groupId !== gid || store.workspaceVersion !== version || store.user !== user) return;
   setSnap(snap);
   store.repo = store.repo || snap.project.repo || '';
   return snap;
 }
 
 export async function refreshSubmissions() {
-  if (!store.groupId) return;
+  const gid = store.groupId, version = store.workspaceVersion, user = store.user;
+  if (!gid || !user) return;
   try {
-    const data = await api.submissions(store.groupId);
-    set({ submissions: data.submissions || [], repo: data.repo || store.repo }); rerender();
+    const data = await api.submissions(gid);
+    if (store.groupId !== gid || store.workspaceVersion !== version || store.user !== user) return;
+    set({ submissions: data.submissions || [], repo: data.repo || store.repo });
+    if (store.view !== 'chat') rerender();
   } catch (err) {
     if (!(err instanceof ApiError) || err.status !== 401) console.warn(err);
   }
@@ -546,18 +731,33 @@ export function bindWorkspace(root) {
     if (kind === 'chat') {
       const text = String(fd.get('text') || '').trim();
       if (!text) return;
-      form.reset();
-      await sendChat(text);
+      await sendChat(text, { clearCompose: true });
     }
   });
 
+  root.addEventListener('input', e => {
+    if (e.target.matches?.('.chat-compose textarea')) saveChatDraft();
+  });
+
   root.addEventListener('click', async e => {
+    if (e.target.closest('[data-load-history]')) { await loadOlderMessages(); return; }
+    const retry = e.target.closest('[data-retry-chat]');
+    const copyFailed = e.target.closest('[data-copy-chat]');
+    if ((retry || copyFailed) && store.user) {
+      const id = retry?.dataset.retryChat || copyFailed.dataset.copyChat;
+      const item = chatSession.get(store.user.id, store.groupId).outbox.find(entry => entry.clientMessageId === id);
+      if (item && copyFailed) copy(item.text);
+      if (item && retry && item.status === 'failed' && item.retryable !== false) {
+        await chatDelivery.send(store.user.id, store.groupId, item, store.workspaceVersion);
+      }
+      return;
+    }
     const ask = e.target.closest('[data-ask]');
     if (ask) { await sendChat(`@管家 ${ask.dataset.ask}`); return; }
     const act = e.target.closest('[data-action="mention-agent"]');
     if (act) {
       const ta = document.querySelector('.chat-compose textarea');
-      if (ta) { ta.value = (ta.value ? ta.value + ' ' : '') + '@管家 '; ta.focus(); }
+      if (ta) { ta.value = (ta.value ? ta.value + ' ' : '') + '@管家 '; ta.focus(); saveChatDraft(); }
     }
   });
 }
@@ -691,21 +891,21 @@ export function showPromptModal(prompts, protocol, version) {
   });
 }
 
-async function sendChat(text) {
-  const gid = store.groupId;
-  const snap = store.snap;
-  if (!gid) return;
+async function sendChat(text, { clearCompose = false } = {}) {
+  const gid = store.groupId, version = store.workspaceVersion, user = store.user;
+  if (!user || !gid || store.snap?.group.id !== gid || store.route !== 'workspace') return;
+  text = text.trim();
+  if (!text) return;
+  if (text.length > 2000) return toast('消息最多 2000 字，内容仍保留在输入框中。', 'bad');
   try {
-    const res = await api.sendMessage(gid, text);
-    const msgs = [...snap.messages];
-    if (res.message) msgs.push(res.message);
-    if (res.reply) msgs.push(res.reply);
-    snap.messages = msgs;
-    setSnap(snap); rerender();
-    requestAnimationFrame(() => {
-      const log = document.getElementById('chat-log');
-      if (log) log.scrollTop = log.scrollHeight;
-    });
+    const textarea = document.querySelector?.('.chat-compose textarea');
+    const consumeDraft = clearCompose && textarea?.value.trim() === text;
+    // Move draft + outbox in one localStorage write, avoiding duplicate restored drafts.
+    const item = chatSession.enqueue(user.id, gid, text, store.snap.me?.name || user.name || '我', { consumeDraft });
+    if (consumeDraft) textarea.value = '';
+    updateDraftStatus();
+    updateChatLog({ scrollToBottom: true });
+    await chatDelivery.send(user.id, gid, item, version);
   } catch (err) {
     toast(errText(err), 'bad');
   }

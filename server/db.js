@@ -39,7 +39,18 @@ export class Db {
   saveTasks(v) { return this.store.write('tasks', v); }
   saveApprovals(v) { return this.store.write('approvals', v); }
   saveSubmissions(v) { return this.store.write('submissions', v); }
-  saveMessages(v) { return this.store.write('messages', v); }
+  // Existing routes append system messages using read()+saveMessages(). Merge by id
+  // inside the queue so these appends cannot overwrite concurrent chat commits.
+  saveMessages(v) {
+    const incoming = structuredClone(v);
+    return this.updateMessages(all => {
+      const ids = new Set(all.map(m => m.id));
+      for (const message of incoming) {
+        if (!ids.has(message.id)) { all.push(message); ids.add(message.id); }
+      }
+    });
+  }
+  updateMessages(mutate) { return this.store.update('messages', [], mutate); }
   saveReminders(v) { return this.store.write('reminders', v); }
 
   userByEmail(email) {

@@ -136,11 +136,70 @@
 
 ## 对话与管家
 
-### `GET /api/groups/:gid/messages?after=<ISO>`
-最多返回最近 200 条。
+### `GET /api/groups/:gid/messages?beforeId=<消息ID>`
+
+历史消息向前分页。需要登录并属于目标小组，返回指定消息之前最近 **80 条**，页内保持服务器存储正序：
+
+```json
+{ "messages": [], "previousCursor": "msg_...", "hasMore": true }
+```
+
+- 显式 `?beforeId=` 表示读取最新 80 条；非空值表示从该消息之前读取，不包含游标消息。
+- 将成功响应的 `previousCursor` 作为下一页的 `beforeId`；`hasMore=false` 表示已到最早消息。
+- 空页保留请求游标；空组的 `previousCursor` 为 `null`。
+- 非空未知或其他组的游标返回 `400 invalid_cursor`；权限校验先于游标校验。
+- 不可与 `afterId` 或旧 `after` 参数同时使用，否则返回 `400 bad_request`。
+- 小组快照额外返回 `messageHistory: { beforeId, hasMore }`，由与最近 80 条消息相同的一次读取生成。前端应使用该元数据，不要从按时间排序的界面或本地待发送记录推算历史游标。
+- 向前历史游标与向后增量游标独立；加载历史不能推进自动收取的 `afterId`。
+
+网页顶部提供“加载更早消息”；一次加载一页，加载中禁止重复点击，失败可重试。前插历史按可见消息锚点保留阅读位置，不重建输入框；切组、离开对话或退出时取消在途历史请求。已加载页保留在当前小组快照内，整页刷新或切换到其他组后重新从最近记录开始加载。
+
+### `GET /api/groups/:gid/messages?afterId=<消息ID>`
+需要登录且属于目标小组。按该组消息的存储顺序，返回指定消息之后最多 200 条：
+
+```json
+{ "messages": [], "nextCursor": "msg_...", "hasMore": false }
+```
+
+- 显式传入 `?afterId=` 表示从该组第一条消息开始。
+- 将成功响应的 `nextCursor` 用于下一次请求；`hasMore=true` 时应立即继续补拉。
+- 空页保留请求游标，空组的 `nextCursor` 为 `null`。
+- 未知或其他小组的游标返回 `400 invalid_cursor`；权限检查先于游标检查。
+- 游标与时间无关，因此同毫秒多条消息不会因时间筛选而遗漏。
+- `POST` 返回的消息可用于立即显示，但不能直接推进收取游标，否则可能跳过尚未收到的其他消息。
+
+兼容旧调用：不传 `afterId` 时返回最近 200 条；可使用 `?after=<ISO>` 在这 200 条里筛选严格晚于指定时间的消息，此模式 `hasMore=false`。同时传参时 `afterId` 优先。
+
+网页对话页在前台约每 3 秒检查一次增量；进入对话、窗口恢复焦点和网络恢复时立即检查。隐藏页面、离开对话或退出登录后停止轮询；网络错误退避重试，最长间隔 30 秒。消息更新只刷新聊天记录，不清空正在输入的草稿。
 
 ### `POST /api/groups/:gid/messages`
-`{ text }`。文本里出现 `@管家` / `@agent` 时，会追加一条管家回复（`reply`）。
+
+```json
+{ "text": "消息内容", "clientMessageId": "浏览器生成的UUID" }
+```
+
+- `text` 去除首尾空白后为 1–2000 个字符；`clientMessageId` 为 8–128 位字母、数字、`_` 或 `-`。
+- 为兼容旧客户端，ID 可省略，但省略时不能保证重试去重。网页始终传入 ID，重试必须沿用原 ID 和原文本。
+- 幂等范围为“小组 + 登录用户 + clientMessageId”。同键同内容返回原消息和回复，包括并发请求及服务重启后；同键不同内容返回 `409 idempotency_conflict`。非法 ID 返回 `400 invalid_client_message_id`。
+- 只有用户消息成功落盘后才确认发送，成功/重复请求均返回 `201`：
+
+```json
+{
+  "message": { "id": "msg_...", "clientMessageId": "...", "authorId": "...", "text": "...", "at": "..." },
+  "reply": null,
+  "agentStatus": "not_requested"
+}
+```
+
+- `@管家` / `@agent` 会触发回复；`agentStatus` 为 `not_requested`、`completed` 或 `failed`。回复消息携带 `replyToMessageId` 关联原提问。
+- 用户消息落盘失败返回 `503 storage_error`，不在缓存或查询接口中暴露未提交消息。可使用原 ID 手动重试。
+- 用户消息已保存、但管家生成或回复保存失败时，仍返回 `201` 和原用户消息，同时返回 `agentStatus: "failed"`、`agentError: { code, message }`。不要把它作为用户消息发送失败或自动重新提问。
+- 已保存的提问在重试时不会重新调用 AI；若服务中断后找不到回复，返回管家失败状态。AI 的重试/恢复任务需由后续 Harness 接入单独设计。
+- 网络中断或超时只代表“结果尚未确认”，不能认定消息未保存；原 ID 重试可安全核对结果。GET 收到带同 ID 的本人消息也可确认已发送。
+
+网页会先保留本地待发送记录，显示“发送中 / 已发送 / 发送失败”。失败由用户手动重试，不随网络恢复自动重发。草稿和待发送记录按账号、小组保存在当前浏览器，刷新或重开后可恢复；关闭时尚在发送的记录会变为待人工核对的失败记录，不自动发送。退出登录会清除该账号全部小组的本地草稿及待发送记录，并通知同源其他标签页清理。浏览器禁止保存时降级为本页内存并显示警告。
+
+底层 JSON 存储只有原子替换成功后才发布缓存；仅文件不存在默认空集合，损坏 JSON 或读写权限错误返回 `503 storage_error`，不会静默覆盖为空数据。当前保证针对单 Node 进程与正常文件系统操作，不等同于多进程事务或断电级持久性。
 
 ### `POST /api/groups/:gid/agent`
 `{ text }`，不写入聊天记录，直接返回 `{ answer, source, evidence }`。`source` 是 `llm` 或 `rules`。

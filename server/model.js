@@ -76,7 +76,9 @@ export function messageView(m) {
     authorName: m.authorName,
     text: m.text,
     at: m.createdAt,
-    agent: m.userId === 'agent'
+    agent: m.userId === 'agent',
+    ...(m.clientMessageId !== undefined ? { clientMessageId: m.clientMessageId } : {}),
+    ...(m.replyToMessageId !== undefined ? { replyToMessageId: m.replyToMessageId } : {})
   };
 }
 
@@ -87,6 +89,9 @@ export function snapshot(user, groupId) {
   const submissions = db.submissionsOf(group.id);
   const approvals = approvalView(group);
   const ex = extras(group, { approvals, submissions, tasks });
+  // Derive the window and its cursor from the same read, preserving storage order.
+  const allMessages = db.messages().filter(m => m.groupId === group.id);
+  const messages = allMessages.slice(-80);
 
   return {
     group: {
@@ -109,7 +114,11 @@ export function snapshot(user, groupId) {
     },
     canPublish: ex.canPublish,
     reminder: ex.reminder,
-    messages: db.messagesOf(group.id, 80).map(messageView)
+    messages: messages.map(messageView),
+    messageHistory: {
+      beforeId: messages.length ? messages[0].id : '',
+      hasMore: allMessages.length > 80
+    }
   };
 }
 

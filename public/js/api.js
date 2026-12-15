@@ -8,14 +8,15 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, body) {
+async function request(method, path, body, options = {}) {
   const headers = { accept: 'application/json' };
   if (body !== undefined) headers['content-type'] = 'application/json';
   const res = await fetch(path, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
-    credentials: 'same-origin'
+    credentials: 'same-origin',
+    ...options
   });
   let data = null;
   const text = await res.text();
@@ -51,7 +52,9 @@ export const api = {
   prompts: gid => request('GET', `/api/groups/${gid}/prompts`),
 
   messages: (gid, after) => request('GET', `/api/groups/${gid}/messages${after ? `?after=${encodeURIComponent(after)}` : ''}`),
-  sendMessage: (gid, text) => request('POST', `/api/groups/${gid}/messages`, { text }),
+  messagePage: (gid, afterId, signal) => request('GET', `/api/groups/${gid}/messages?afterId=${encodeURIComponent(afterId || '')}`, undefined, { signal, cache: 'no-store' }),
+  messageHistoryPage: (gid, beforeId, signal) => request('GET', `/api/groups/${gid}/messages?beforeId=${encodeURIComponent(beforeId || '')}`, undefined, { signal, cache: 'no-store' }),
+  sendMessage: (gid, text, clientMessageId, signal) => request('POST', `/api/groups/${gid}/messages`, { text, clientMessageId }, { signal }),
   askAgent: (gid, text) => request('POST', `/api/groups/${gid}/agent`, { text }),
 
   submissions: gid => request('GET', `/api/groups/${gid}/submissions`),

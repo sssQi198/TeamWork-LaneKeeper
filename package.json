@@ -10,7 +10,8 @@
   "scripts": {
     "start": "node server/index.js",
     "dev": "node --watch server/index.js",
-    "test": "node scripts/test.mjs"
+    "test": "node scripts/test.mjs",
+    "test:chat": "node scripts/chat-sync.test.mjs && node scripts/chat-delivery.test.mjs && node scripts/chat-lifecycle.test.mjs && node scripts/chat-history.test.mjs && node scripts/chat-history-api.test.mjs && node scripts/store.test.mjs && node scripts/chat-reliability-api.test.mjs && node scripts/chat-api.test.mjs"
   },
   "dependencies": {}
 }

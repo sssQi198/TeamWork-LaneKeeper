@@ -1,4 +1,6 @@
-﻿/** App state + hash router. Rendering is event driven: every mutation calls emit(). */
+import { mergeMessages } from './chat-sync.js';
+
+/** App state + hash router. Rendering is event driven: every mutation calls emit(). */
 
 const listeners = new Set();
 let rerenderFn = null;
@@ -9,6 +11,7 @@ export const store = {
   user: null,
   groups: [],
   groupId: null,
+  workspaceVersion: 0,
   snap: null,
   view: 'board',
   route: 'loading',
@@ -65,9 +68,30 @@ export function loadView(view) {
 }
 
 export function setSnap(snap) {
+  if (!store.user || snap.group.id !== store.groupId) return;
+  // Keep the server's insertion-order cursor separate from chronologically sorted UI messages.
+  snap.messageCursor = snap.messageCursor ?? snap.messages?.at(-1)?.id ?? '';
+  const previousSnap = store.snap?.group.id === snap.group.id ? store.snap : null;
+  const previous = previousSnap?.messages || [];
+  // Never derive the history cursor from sorted UI messages or local outbox receipts.
+  snap.messageHistory = previousSnap?.messageHistory || {
+    beforeId: snap.messageHistory?.beforeId ?? snap.messages?.[0]?.id ?? '',
+    hasMore: snap.messageHistory?.hasMore ?? (snap.messages?.length >= 80),
+    loading: false, error: ''
+  };
+  snap.messages = mergeMessages(previous, snap.messages);
   store.snap = snap;
   store.reminder = snap.reminder || null;
   emit();
+}
+
+export function mergeGroupMessages(groupId, messages, options = {}) {
+  if (!store.user || store.groupId !== groupId || store.snap?.group.id !== groupId) return false;
+  const current = store.snap.messages;
+  const merged = mergeMessages(current, messages, options);
+  if (JSON.stringify(current) === JSON.stringify(merged)) return false;
+  store.snap.messages = merged;
+  return true;
 }
 
 export function toggleTask(id) {

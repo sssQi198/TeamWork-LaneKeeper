@@ -1,12 +1,76 @@
-﻿import { api, ApiError } from './api.js';
+import { api, ApiError } from './api.js';
 import { esc, icon, toast, copy } from './ui.js';
 import { store, set, parseRoute, setSnap, loadView, setRerender } from './store.js';
 import {
   boardView, teamView, submissionsView, chatView,
-  bindWorkspace, refreshSnapshot, refreshSubmissions, errText
+  bindWorkspace, refreshSnapshot, refreshSubmissions, errText, receiveChatMessages,
+  saveChatDraft, restoreChatCompose, clearChatSession, cancelChatHistory
 } from './views.js';
+import { createMessagePoller } from './chat-sync.js';
 
 const app = document.getElementById('app');
+let routeVersion = 0;
+let syncStatus = 'connecting';
+const syncLabels = {
+  connecting: '正在连接消息同步…',
+  connected: '消息自动同步中 · 约每 3 秒检查',
+  retrying: '连接暂时中断，正在自动重试…',
+  unavailable: '无法同步消息，请重新登录或检查小组权限'
+};
+const chatPoller = createMessagePoller({
+  fetchPage: (gid, cursor, signal) => api.messagePage(gid, cursor, signal),
+  onMessages: receiveChatMessages,
+  onStatus(status) {
+    syncStatus = status;
+    updateSyncStatus();
+  }
+});
+
+function updateSyncStatus() {
+  const status = document.getElementById('chat-sync-status');
+  if (status) status.textContent = syncLabels[syncStatus];
+}
+
+function syncChatLifecycle() {
+  if (store.user && store.route === 'workspace' && store.view === 'chat' &&
+      store.snap?.group.id === store.groupId && document.visibilityState !== 'hidden') {
+    chatPoller.start(store.groupId, store.snap.messageCursor);
+    updateSyncStatus();
+  } else {
+    chatPoller.stop();
+  }
+}
+
+function clearSession({ broadcast = true } = {}) {
+  if (!store.user) return;
+  const uid = store.user.id;
+  const cleared = clearChatSession(uid);
+  chatPoller.reset();
+  store.workspaceVersion++;
+  store.user = null; store.groups = []; store.snap = null; store.groupId = null;
+  store.authTab = 'login'; store.route = 'auth';
+  render();
+  if (broadcast) {
+    try {
+      // Signal other tabs without retaining any message content or account marker.
+      localStorage.setItem('lanekeeper:chat:logout', JSON.stringify({ userId: uid, at: Date.now() }));
+      localStorage.removeItem('lanekeeper:chat:logout');
+    } catch { /* Local cleanup result is reported below. */ }
+  }
+  if (!cleared) toast('已退出，但浏览器拒绝清理本地草稿，请在浏览器中清除此站点的数据。', 'bad');
+}
+
+window.addEventListener('focus', () => { syncChatLifecycle(); chatPoller.refresh(); });
+window.addEventListener('online', () => { syncChatLifecycle(); chatPoller.refresh(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveChatDraft(); syncChatLifecycle(); if (!document.hidden) chatPoller.refresh(); });
+window.addEventListener('pagehide', () => { saveChatDraft(); cancelChatHistory(); chatPoller.stop(); });
+window.addEventListener('pageshow', () => syncChatLifecycle());
+window.addEventListener('storage', event => {
+  if (event.key !== 'lanekeeper:chat:logout' || !event.newValue || !store.user) return;
+  try {
+    if (JSON.parse(event.newValue).userId === store.user.id) clearSession({ broadcast: false });
+  } catch { /* Ignore unrelated/malformed storage events. */ }
+});
 
 /* ── boot ──────────────────────────────────────────────────── */
 
@@ -21,11 +85,15 @@ async function boot() {
     store.user = null;
   }
   setRerender(render);
-  await route();
   window.addEventListener('hashchange', route);
+  await route();
 }
 
 async function route() {
+  saveChatDraft();
+  cancelChatHistory();
+  const version = ++routeVersion;
+  chatPoller.stop();
   const r = parseRoute();
   if (!store.user) {
     store.route = 'auth';
@@ -39,11 +107,15 @@ async function route() {
     return;
   }
   if (store.groupId === r.groupId && store.snap) {
+    store.route = 'workspace';
     loadView(r.view);
     render();
     return;
   }
+  store.workspaceVersion++;
   store.groupId = r.groupId;
+  store.snap = null;
+  store.repo = ''; store.repoInfo = null;
   store.view = r.view || 'board';
   store.expanded = new Set();
   store.submissions = [];
@@ -51,19 +123,24 @@ async function route() {
   render();
   try {
     const snap = await refreshSnapshot();
+    if (version !== routeVersion) return;
     if (!snap) throw new Error('无法读取这个小组');
-    await Promise.all([refreshSubmissions().catch(() => {}), loadRepo().catch(() => {})]);
     render();
-    afterRender();
+    await Promise.all([refreshSubmissions().catch(() => {}), loadRepo().catch(() => {})]);
+    if (version !== routeVersion) return;
+    if (store.view !== 'chat') render();
   } catch (err) {
+    if (version !== routeVersion) return;
     toast(errText(err), 'bad');
     location.hash = '#/groups';
   }
 }
 
 async function loadRepo() {
+  const gid = store.groupId, version = store.workspaceVersion, user = store.user;
   try {
-    const r = await api.repo(store.groupId);
+    const r = await api.repo(gid);
+    if (store.groupId !== gid || store.workspaceVersion !== version || store.user !== user) return;
     store.repoInfo = r.repo;
     if (r.repo && !store.repo) store.repo = `${r.repo.owner}/${r.repo.repo}`;
   } catch { /* repo validation is optional */ }
@@ -72,6 +149,8 @@ async function loadRepo() {
 /* ── render ────────────────────────────────────────────────── */
 
 function render() {
+  saveChatDraft();
+  syncChatLifecycle();
   if (store.route === 'auth') return renderAuth();
   if (store.route === 'groups') return renderGroups();
   if (!store.snap) { app.innerHTML = '<div class="loading">读取小组…</div>'; return; }
@@ -213,11 +292,7 @@ function renderGroups() {
   const logout = app.querySelector('[data-logout]');
   if (logout) logout.addEventListener('click', async () => {
     await api.logout().catch(() => {});
-    store.user = null;
-    store.groups = [];
-    store.authTab = 'login';
-    store.route = 'auth';
-    renderAuth();
+    clearSession();
   });
   app.querySelectorAll('[data-pick-form]').forEach(form => form.addEventListener('submit', async e => {
     e.preventDefault();
@@ -325,12 +400,13 @@ function renderWorkspace() {
   app.querySelectorAll('[data-shell="switch"]').forEach(b => b.addEventListener('click', () => { location.hash = '#/groups'; }));
   app.querySelectorAll('[data-shell="logout"]').forEach(b => b.addEventListener('click', async () => {
     await api.logout().catch(() => {});
-    store.user = null; store.groups = []; store.snap = null; store.groupId = null;
-    store.authTab = 'login'; store.route = 'auth'; renderAuth();
+    clearSession();
   }));
 }
 
 function afterRender() {
+  restoreChatCompose();
+  updateSyncStatus();
   if (store.view === 'chat') {
     const log = document.getElementById('chat-log');
     if (log) log.scrollTop = log.scrollHeight;

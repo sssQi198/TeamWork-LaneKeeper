@@ -1,4 +1,4 @@
-﻿/* =====================================================================
+/* =====================================================================
    TeamWork LaneKeeper — interface
    No decoration without motive: hairline rules, whitespace, type hierarchy.
    Colour is used for actions and for exceptional states only.
@@ -366,7 +366,10 @@ svg { display: block; }
 /* ── chat ──────────────────────────────────────────────────── */
 .chat { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 26px; align-items: start; }
 .chat-main { border: 1px solid var(--hair); border-radius: var(--r); display: flex; flex-direction: column; height: min(66vh, 620px); background: var(--sheet); }
-.chat-log { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+.chat-log { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+.chat-history-controls { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px; min-height: 34px; padding: 4px 12px; border-bottom: 1px solid var(--hair); }
+.chat-history-controls .history-error { color: var(--danger); }
+.chat-log .msg { flex-shrink: 0; }
 .msg { display: flex; gap: 8px; }
 .msg .bubble { max-width: 100%; }
 .msg .meta { display: flex; gap: 6px; align-items: baseline; font-size: 10.5px; color: var(--faint); margin-bottom: 2px; }
@@ -380,6 +383,11 @@ svg { display: block; }
 .chat-compose { border-top: 1px solid var(--hair); padding: 10px; display: flex; gap: 6px; align-items: flex-end; }
 .chat-compose textarea { flex: 1; border: 0; background: transparent; resize: none; outline: none; font-size: 12.5px; line-height: 1.6; min-height: 40px; max-height: 140px; padding: 6px; }
 .chat-actions { display: flex; align-items: center; gap: 4px; }
+.chat-draft-status { padding: 0 12px 8px; margin: 0; }
+.delivery-state { font-size: 10.5px; color: var(--faint); margin-top: 4px; line-height: 1.6; overflow-wrap: anywhere; }
+.delivery-state.failed { color: var(--danger); }
+.msg.me .delivery-state { text-align: right; }
+.delivery-state .btn { margin-left: 5px; }
 .chat-aside { display: flex; flex-direction: column; gap: 18px; }
 .chat-aside h3 { font-size: 10.5px; color: var(--faint); font-weight: 500; margin-bottom: 8px; }
 .kv { border-top: 1px solid var(--hair); }

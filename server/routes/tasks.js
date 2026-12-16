@@ -5,20 +5,15 @@ import { groupOf, leaderCheck, ensureEditable, taskView, approvalView, snapshot 
 
 const MAX_TASKS = 32;
 
-function canEdit(user, group, task, membership) {
-  if (group.leaderId === user.id) return true;
-  return task.ownerId === membership.id;
-}
-
-/** PATCH /api/groups/:gid/tasks/:tid */
+/** PATCH /api/groups/:gid/tasks/:tid — assignment text is leader-only. */
 export async function patchTask(req, res, groupId, taskId) {
   const user = requireUser(req);
   const body = await readJson(req);
-  const { group, membership } = groupOf(user, groupId);
+  const { group } = groupOf(user, groupId);
   ensureEditable(group);
   const task = db.taskById(taskId);
   if (!task || task.groupId !== group.id) throw notFound('任务不存在');
-  if (!canEdit(user, group, task, membership)) throw forbidden('只能改自己负责的那份');
+  if (group.leaderId !== user.id) throw forbidden('只有组长能改分工内容');
 
   const tasks = db.tasks();
   const target = tasks.find(t => t.id === task.id);
@@ -39,7 +34,6 @@ export async function patchTask(req, res, groupId, taskId) {
     target.acceptance = body.acceptance.map(a => String(a).trim()).filter(Boolean).slice(0, 20);
   }
   if (body.ownerId !== undefined) {
-    if (group.leaderId !== user.id) throw forbidden('只有组长能改负责人');
     const member = db.membershipById(String(body.ownerId));
     if (!member || member.groupId !== group.id) throw bad('负责人不在这个小组');
     target.ownerId = member.id;
@@ -85,6 +79,57 @@ export async function createTask(req, res, groupId) {
   await db.saveTasks(all);
   await db.saveApproval(group.id, []);
   sendJson(res, 201, { task: taskView(task) });
+}
+
+function assertPlanning(group, actionLabel) {
+  if (group.status === 'planning') return;
+  if (group.status === 'published') throw conflict(`分工已发布，不能${actionLabel}`, 'already_published');
+  throw conflict(`只有草拟中可以${actionLabel}`, 'not_planning');
+}
+
+async function clearApprovals(group) {
+  const approval = approvalView(group);
+  if (approval.signed.length) await db.saveApproval(group.id, []);
+}
+
+/** POST /api/groups/:gid/tasks/:tid/claim — current member, planning only. */
+export async function claimTask(req, res, groupId, taskId) {
+  const user = requireUser(req);
+  const { group, membership } = groupOf(user, groupId);
+  const tasks = db.tasks();
+  const target = tasks.find(t => t.id === taskId && t.groupId === group.id);
+  if (!target) throw notFound('任务不存在');
+  assertPlanning(group, '认领');
+  if (target.ownerId && target.ownerId !== membership.id) {
+    throw conflict('这份任务已经有人认领了', 'already_claimed');
+  }
+  if (target.ownerId !== membership.id) {
+    target.ownerId = membership.id;
+    target.updatedAt = new Date().toISOString();
+    await db.saveTasks(tasks);
+    await clearApprovals(group);
+  }
+  sendJson(res, 200, { task: taskView(target), snapshot: snapshot(user, group.id) });
+}
+
+/** POST /api/groups/:gid/tasks/:tid/release — claimer only, planning only. */
+export async function releaseTask(req, res, groupId, taskId) {
+  const user = requireUser(req);
+  const { group, membership } = groupOf(user, groupId);
+  const tasks = db.tasks();
+  const target = tasks.find(t => t.id === taskId && t.groupId === group.id);
+  if (!target) throw notFound('任务不存在');
+  assertPlanning(group, '放开');
+  if (!target.ownerId) throw conflict('这份任务还没有负责人', 'unclaimed');
+  if (target.ownerId !== membership.id) {
+    if (group.leaderId === user.id) throw forbidden('组长不能替别人放开');
+    throw forbidden('只能放开自己认领的那份');
+  }
+  target.ownerId = null;
+  target.updatedAt = new Date().toISOString();
+  await db.saveTasks(tasks);
+  await clearApprovals(group);
+  sendJson(res, 200, { task: taskView(target), snapshot: snapshot(user, group.id) });
 }
 
 /** DELETE /api/groups/:gid/tasks/:tid  (leader only) */

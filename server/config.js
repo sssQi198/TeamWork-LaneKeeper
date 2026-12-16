@@ -56,6 +56,35 @@ function loadSecret() {
   return generated;
 }
 
+const DEEPSEEK_BASE_URL = 'https://api.deepseek.com/v1';
+const DEEPSEEK_MODEL = 'deepseek-chat';
+
+/** Empty or "deepseek" only. The raw value is omitted so a mistaken secret is not logged. */
+function llmProvider() {
+  const provider = env('LLM_PROVIDER', '').trim();
+  if (provider === '' || provider === 'deepseek') return provider;
+  throw new Error('LLM_PROVIDER 只接受空或 deepseek');
+}
+
+/**
+ * OpenAI-compatible chat settings. baseUrl includes /v1 because callers append /chat/completions.
+ * DeepSeek defaults apply only to an empty baseUrl or model; explicit values are kept.
+ * @returns {{ baseUrl: string, model: string, apiKey: string }}
+ */
+export function resolveLlm() {
+  const provider = llmProvider();
+  const explicitBaseUrl = env('LLM_BASE_URL', '').trim();
+  const explicitModel = env('LLM_MODEL', '').trim();
+  const apiKey = env('LLM_API_KEY', '').trim();
+  return {
+    baseUrl: provider === 'deepseek' && explicitBaseUrl === '' ? DEEPSEEK_BASE_URL : explicitBaseUrl,
+    model: provider === 'deepseek' && explicitModel === '' ? DEEPSEEK_MODEL : explicitModel,
+    apiKey
+  };
+}
+
+const resolvedLlm = resolveLlm();
+
 export const config = {
   root: ROOT,
   publicDir: path.join(ROOT, 'public'),
@@ -66,9 +95,9 @@ export const config = {
   sessionSecret: loadSecret(),
   sessionTtlDays: intEnv('SESSION_TTL_DAYS', 30),
   llm: {
-    baseUrl: env('LLM_BASE_URL', ''),
-    apiKey: env('LLM_API_KEY', ''),
-    model: env('LLM_MODEL', ''),
+    baseUrl: resolvedLlm.baseUrl,
+    apiKey: resolvedLlm.apiKey,
+    model: resolvedLlm.model,
     timeoutMs: intEnv('LLM_TIMEOUT_MS', 20000)
   },
   github: {
@@ -77,4 +106,7 @@ export const config = {
   }
 };
 
-export const hasLlm = () => Boolean(config.llm.baseUrl && config.llm.apiKey && config.llm.model);
+export const hasLlm = () => {
+  const { apiKey, baseUrl, model } = resolveLlm();
+  return Boolean(apiKey && baseUrl && model);
+};

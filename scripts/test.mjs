@@ -67,6 +67,10 @@ async function main() {
 
   const snap0 = created.data?.snapshot;
   ok('initial snapshot has a plan of 3 tasks', snap0?.tasks?.length === 3, `tasks=${snap0?.tasks?.length}`);
+  ok('tasks start unclaimed', Array.isArray(snap0?.tasks) && snap0.tasks.every(t => t.ownerId == null));
+  ok('split keeps file boundaries and acceptance', !!snap0?.tasks?.length && snap0.tasks.every(t => t.files?.length > 0 && t.acceptance?.length > 0));
+  ok('split does not store member ids as dependencies', !!snap0?.tasks?.length && snap0.tasks.every(t => !(t.dependencyIds || []).length));
+  ok('create message says tasks are unclaimed', !!snap0?.messages?.some(m => m.text.includes('还没有负责人')));
   ok('leader is marked leader', snap0?.me?.isLeader === true);
   ok('invite code present', typeof invite === 'string' && invite.length === 6);
 
@@ -85,9 +89,49 @@ async function main() {
 
   const resplit = await leader.post(`/api/groups/${gid}/split`);
   ok('resplit returns a snapshot', resplit.status === 200 && resplit.data?.tasks?.length === 3);
+  ok('resplit leaves tasks unclaimed', Array.isArray(resplit.data?.tasks) && resplit.data.tasks.every(t => t.ownerId == null && !(t.dependencyIds || []).some(id => resplit.data.members.some(m => m.id === id))));
+  ok('resplit message asks members to claim', !!resplit.data?.messages?.some(m => m.text.includes('还没有负责人')));
 
   const beforePublish = await leader.post(`/api/groups/${gid}/publish`);
   ok('publish blocked before all confirm', beforePublish.status === 409, `got ${beforePublish.status}`);
+
+  const splitTasks = [...(resplit.data?.tasks || [])].sort((a, b) => a.order - b.order);
+  const claimLeader = await leader.post(`/api/groups/${gid}/tasks/${splitTasks[0].id}/claim`);
+  ok('leader claims a task', claimLeader.status === 200 && claimLeader.data?.task?.ownerId === resplit.data?.me?.id);
+
+  const claimTaken = await main.memberB.post(`/api/groups/${gid}/tasks/${splitTasks[0].id}/claim`);
+  ok('cannot claim a task held by someone else', claimTaken.status === 409);
+
+  const claimB = await main.memberB.post(`/api/groups/${gid}/tasks/${splitTasks[1].id}/claim`);
+  ok('member B claims a free task', claimB.status === 200 && claimB.data?.task?.ownerId === claimB.data?.snapshot?.me?.id);
+
+  const leaderReleaseB = await leader.post(`/api/groups/${gid}/tasks/${splitTasks[1].id}/release`);
+  ok('leader cannot release someone else', leaderReleaseB.status === 403);
+
+  const releaseB = await main.memberB.post(`/api/groups/${gid}/tasks/${splitTasks[1].id}/release`);
+  ok('claimer can release', releaseB.status === 200 && releaseB.data?.task?.ownerId == null);
+  const reclaimB = await main.memberB.post(`/api/groups/${gid}/tasks/${splitTasks[1].id}/claim`);
+  ok('member B claims again', reclaimB.status === 200 && reclaimB.data?.task?.ownerId === reclaimB.data?.snapshot?.me?.id);
+
+  const claimC = await main.memberC.post(`/api/groups/${gid}/tasks/${splitTasks[2].id}/claim`);
+  ok('member C claims a free task', claimC.status === 200 && claimC.data?.task?.ownerId === claimC.data?.snapshot?.me?.id);
+
+  const editOwn = await main.memberB.patch(`/api/groups/${gid}/tasks/${splitTasks[1].id}`, {
+    title: '成员乙认领的任务',
+    goal: '把接口做完',
+    files: ['server/index.js'],
+    acceptance: ['写入后重启不丢数据']
+  });
+  ok('member cannot edit assignment content', editOwn.status === 403 && editOwn.data?.error === '只有组长能改分工内容', JSON.stringify(editOwn.data));
+  const editLeader = await leader.patch(`/api/groups/${gid}/tasks/${splitTasks[1].id}`, {
+    title: '组长改定的任务',
+    goal: '把接口做完',
+    files: ['server/index.js'],
+    acceptance: ['写入后重启不丢数据']
+  });
+  ok('leader edits assignment content', editLeader.status === 200 && editLeader.data?.task?.title === '组长改定的任务' && editLeader.data?.task?.ownerId === reclaimB.data?.task?.ownerId);
+  const editOther = await main.memberC.patch(`/api/groups/${gid}/tasks/${splitTasks[1].id}`, { title: '抢改' });
+  ok('others cannot edit a claimed task', editOther.status === 403 && editOther.data?.error === '只有组长能改分工内容');
 
   // Each member confirms; the leader's own membership is separate.
   const snapAfterJoin = await leader.get(`/api/groups/${gid}`);
@@ -117,6 +161,11 @@ async function main() {
 
   const editAfterPublish = await leader.patch(`/api/groups/${gid}/tasks/${snapAfterJoin.data.tasks[0].id}`, { title: '改不了' });
   ok('tasks locked after publish', editAfterPublish.status === 409, `got ${editAfterPublish.status}`);
+
+  const claimPublished = await leader.post(`/api/groups/${gid}/tasks/${splitTasks[0].id}/claim`);
+  ok('published task cannot be claimed', claimPublished.status === 409);
+  const releasePublished = await leader.post(`/api/groups/${gid}/tasks/${splitTasks[0].id}/release`);
+  ok('published task cannot be released', releasePublished.status === 409);
 
   // chat + agent
   const msg = await main.memberB.post(`/api/groups/${gid}/messages`, { text: '@管家 谁还没确认？' });

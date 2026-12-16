@@ -51,7 +51,7 @@ export function boardView(snap) {
   const missing = stats.approvals.required - stats.approvals.signed.length;
   const mine = tasks.filter(t => t.ownerId === me.id);
   const sorted = store.taskSort === 'owner'
-    ? [...tasks].sort((a, b) => a.ownerId.localeCompare(b.ownerId) || a.order - b.order)
+    ? [...tasks].sort((a, b) => (a.ownerId || '').localeCompare(b.ownerId || '') || a.order - b.order)
     : [...tasks].sort((a, b) => a.order - b.order);
 
   const onboard = !published && stats.approvals.signed.length === 0
@@ -60,7 +60,7 @@ export function boardView(snap) {
           <b>先看一眼分工，再让每个人确认</b>
           <ol>
             <li>组长在「小组」页把成员补到计划人数，然后重新拆分。</li>
-            <li>每个人打开自己那份，确认要做什么、改哪些文件。</li>
+            <li>每个人在分工板认领一份，再打开确认要做什么、改哪些文件。</li>
             <li>${missing} 人全部确认后，组长点「发布分工」，任务锁定并生成每人的提示词。</li>
           </ol>
         </div>
@@ -122,10 +122,12 @@ export function boardView(snap) {
 function taskView(snap, task, { published }) {
   const owner = taskOwner(snap, task);
   const open = store.expanded.has(task.id);
-  const isMine = owner?.id === snap.me.id;
+  const isMine = !!task.ownerId && task.ownerId === snap.me.id;
+  const planning = snap.project.status === 'planning';
   const deps = (task.dependencyIds || [])
     .map(id => memberOf(snap, id)?.name)
     .filter(Boolean);
+  const ownerName = owner?.name || '未认领';
   return `
     <article class="task ${open ? 'open' : ''}" data-task="${esc(task.id)}">
       <div class="task-head">
@@ -144,8 +146,8 @@ function taskView(snap, task, { published }) {
           </div>
         </div>
         <div class="task-owner">
-          <span class="avatar" aria-hidden="true">${esc((owner?.name || '?').slice(0, 1))}</span>
-          <span class="who"><b>${esc(owner?.name || '未分配')}</b><span>${esc(owner?.role || '')}</span></span>
+          <span class="avatar" aria-hidden="true">${esc(ownerName.slice(0, 1))}</span>
+          <span class="who"><b>${esc(ownerName)}</b><span>${esc(owner?.role || '')}</span></span>
         </div>
       </div>
       <div class="task-body">
@@ -161,18 +163,35 @@ function taskView(snap, task, { published }) {
           </div>
         </div>
         <div class="actions">
-          ${published
-            ? `<button class="btn sm" data-action="copy-prompt" data-task-id="${esc(task.id)}">${icon('copy', 12)}复制提示词</button>`
-            : `<button class="btn sm" data-action="edit-task" data-task-id="${esc(task.id)}">${isMine || snap.me.isLeader ? '编辑这份' : '查看这份'}</button>`}
-          ${!published && snap.me.isLeader && tasksCount(snap) > 1
-            ? `<button class="btn sm danger" data-action="delete-task" data-task-id="${esc(task.id)}">删除</button>`
-            : ''}
-          ${published && snap.project.repo
-            ? `<a class="btn sm" href="https://github.com/${esc(snap.project.repo)}" target="_blank" rel="noreferrer noopener">${icon('github', 12)}打开仓库</a>`
-            : ''}
+          ${taskActionButtons(snap, task, { published, isMine, planning })}
         </div>
       </div>
     </article>`;
+}
+
+function taskActionButtons(snap, task, { published, isMine, planning }) {
+  if (published) {
+    return `
+      <button class="btn sm" data-action="copy-prompt" data-task-id="${esc(task.id)}">${icon('copy', 12)}复制提示词</button>
+      ${snap.project.repo
+        ? `<a class="btn sm" href="https://github.com/${esc(snap.project.repo)}" target="_blank" rel="noreferrer noopener">${icon('github', 12)}打开仓库</a>`
+        : ''}`;
+  }
+  const buttons = [];
+  if (!task.ownerId && planning) {
+    buttons.push(`<button class="btn sm" data-action="claim-task" data-task-id="${esc(task.id)}">我来认领</button>`);
+  } else if (isMine) {
+    if (snap.me.isLeader) {
+      buttons.push(`<button class="btn sm" data-action="edit-task" data-task-id="${esc(task.id)}">编辑这份</button>`);
+    }
+    if (planning) buttons.push(`<button class="btn sm" data-action="release-task" data-task-id="${esc(task.id)}">放开这份</button>`);
+  } else {
+    buttons.push(`<button class="btn sm" data-action="edit-task" data-task-id="${esc(task.id)}">查看这份</button>`);
+  }
+  if (snap.me.isLeader && tasksCount(snap) > 1) {
+    buttons.push(`<button class="btn sm danger" data-action="delete-task" data-task-id="${esc(task.id)}">删除</button>`);
+  }
+  return buttons.join('');
 }
 
 const tasksCount = snap => snap.tasks.length;
@@ -259,7 +278,7 @@ export function teamView(snap) {
             <button class="btn sm" type="button" data-action="resplit" ${project.status !== 'planning' ? 'disabled' : ''}>${icon('lanes', 12)}按 ${members.length} 人重新拆分</button>
           </div>
         </div>
-        <p class="small muted" style="line-height:1.75">拆分依据是作业要求里的能力域：界面、接口、管家、提交检查、合并文档。每份任务都会带上文件边界和验收清单，发布后会生成对应的成员提示词。</p>
+        <p class="small muted" style="line-height:1.75">拆分依据是作业要求里的能力域：界面、接口、管家、提交检查、合并文档。每份任务都会带上文件边界和验收清单，拆完后还没有负责人，由组员在分工板认领。发布后会生成对应的成员提示词。</p>
       </div>
 
       <div class="panel">
@@ -355,6 +374,40 @@ function timeAgo(iso) {
   if (d < 3600e3) return `${Math.floor(d / 60e3)} 分钟前`;
   if (d < 86400e3) return `${Math.floor(d / 3600e3)} 小时前`;
   return `${Math.floor(d / 86400e3)} 天前`;
+}
+
+/* ── chat drafts ───────────────────────────────────────────── */
+
+/** 对话输入草稿。只活在这次页面进程里，按小组 id 记，不进 localStorage，也不发给服务器。 */
+const chatDrafts = new Map();
+
+export function captureChatDraft() {
+  const ta = document.querySelector('form.chat-compose textarea[name="text"]');
+  if (!ta) return;
+  const gid = ta.closest('form')?.dataset.groupId || store.groupId;
+  if (!gid) return;
+  chatDrafts.set(gid, ta.value);
+}
+
+export function clearChatDrafts() {
+  chatDrafts.clear();
+}
+
+function clearSentDraft(gid, sentText) {
+  const ta = document.querySelector('form.chat-compose textarea[name="text"]');
+  const owner = ta?.closest('form')?.dataset.groupId || '';
+  if (ta && owner === gid) {
+    const trimmed = ta.value.trim();
+    if (trimmed === '' || trimmed === sentText) {
+      ta.value = '';
+      chatDrafts.delete(gid);
+    }
+    return;
+  }
+  const saved = chatDrafts.get(gid);
+  if (typeof saved !== 'string') return;
+  const trimmed = saved.trim();
+  if (trimmed === '' || trimmed === sentText) chatDrafts.delete(gid);
 }
 
 /* ── chat ──────────────────────────────────────────────────── */
@@ -594,27 +647,27 @@ function linkify(text) {
 
 export function openTaskEditor(snap, task) {
   const owner = taskOwner(snap, task);
-  const canEdit = snap.me.isLeader || owner?.id === snap.me.id;
   const published = snap.project.status === 'published';
+  const canEdit = !published && snap.me.isLeader;
   const body = `
-    <div class="field"><label>任务标题</label><input class="input" data-f="title" value="${esc(task.title)}" ${canEdit && !published ? '' : 'disabled'} /></div>
-    <div class="field"><label>要做什么</label><textarea class="textarea" data-f="goal" rows="3" ${canEdit && !published ? '' : 'disabled'}>${esc(task.goal)}</textarea></div>
+    <div class="field"><label>任务标题</label><input class="input" data-f="title" value="${esc(task.title)}" ${canEdit ? '' : 'disabled'} /></div>
+    <div class="field"><label>要做什么</label><textarea class="textarea" data-f="goal" rows="3" ${canEdit ? '' : 'disabled'}>${esc(task.goal)}</textarea></div>
     <div class="field"><label>负责人</label>
-      <select class="select" data-f="ownerId" ${snap.me.isLeader && !published ? '' : 'disabled'}>
+      <select class="select" data-f="ownerId" ${canEdit ? '' : 'disabled'}>
+        ${task.ownerId ? '' : '<option value="" selected>未认领</option>'}
         ${snap.members.map(m => `<option value="${esc(m.id)}" ${m.id === task.ownerId ? 'selected' : ''}>${esc(m.name)}${m.id === snap.me.id ? '（我）' : ''}</option>`).join('')}
       </select>
     </div>
-    <div class="field"><label>文件边界 <span class="hint">一行一个</span></label><textarea class="textarea" data-f="files" rows="4" ${canEdit && !published ? '' : 'disabled'}>${esc((task.files || []).join('\n'))}</textarea></div>
-    <div class="field"><label>验收清单 <span class="hint">一行一条</span></label><textarea class="textarea" data-f="acceptance" rows="4" ${canEdit && !published ? '' : 'disabled'}>${esc((task.acceptance || []).join('\n'))}</textarea></div>
+    <div class="field"><label>文件边界 <span class="hint">一行一个</span></label><textarea class="textarea" data-f="files" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.files || []).join('\n'))}</textarea></div>
+    <div class="field"><label>验收清单 <span class="hint">一行一条</span></label><textarea class="textarea" data-f="acceptance" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.acceptance || []).join('\n'))}</textarea></div>
     ${published ? '<p class="tiny faint">已发布，任务锁定。需要修改时让组长在「小组」页重新打开一轮。</p>' : ''}
   `;
   const { dialog, close } = openModal({
     title: task.title,
-    sub: published ? '已发布 · 只读' : `负责人：${owner?.name || '未分配'}`,
+    sub: published ? '已发布 · 只读' : `负责人：${owner?.name || '未认领'}`,
     body,
-    actions: published
-      ? [{ label: '关闭', onClick: ({ close: c }) => c() }]
-      : [
+    actions: canEdit
+      ? [
           { label: '取消', onClick: ({ close: c }) => c() },
           {
             label: '保存',
@@ -623,13 +676,17 @@ export function openTaskEditor(snap, task) {
               const get = f => dialog.querySelector(`[data-f="${f}"]`)?.value ?? '';
               const files = get('files').split('\n').map(s => s.trim()).filter(Boolean);
               const acceptance = get('acceptance').split('\n').map(s => s.trim()).filter(Boolean);
-              const res = await run(() => api.patchTask(snap.group.id, task.id, {
+              const payload = {
                 title: get('title').trim(),
                 goal: get('goal').trim(),
-                ownerId: get('ownerId'),
                 files,
                 acceptance
-              }), { success: '已保存' });
+              };
+              if (snap.me.isLeader) {
+                const nextOwner = get('ownerId');
+                if (nextOwner) payload.ownerId = nextOwner;
+              }
+              const res = await run(() => api.patchTask(snap.group.id, task.id, payload), { success: '已保存' });
               if (res) {
                 c();
                 await refreshSnapshot();
@@ -637,6 +694,7 @@ export function openTaskEditor(snap, task) {
             }
           }
         ]
+      : [{ label: '关闭', onClick: ({ close: c }) => c() }]
   });
   return { dialog, close };
 }
@@ -648,8 +706,8 @@ export async function refreshSnapshot() {
   if (!gid || !user) return;
   const snap = await api.snapshot(gid);
   if (store.groupId !== gid || store.workspaceVersion !== version || store.user !== user) return;
-  setSnap(snap);
   store.repo = store.repo || snap.project.repo || '';
+  setSnap(snap);
   return snap;
 }
 
@@ -814,6 +872,22 @@ async function handleAction(action, e) {
       showPromptModal(data.prompts, data.protocol, data.version);
       return;
     }
+    case 'claim-task': {
+      const tid = e.target.closest('[data-task-id]')?.dataset.taskId;
+      if (!tid) return;
+      const res = await run(() => api.claimTask(gid, tid), { success: '已认领' });
+      if (res?.snapshot) setSnap(res.snapshot);
+      else if (res) await refreshSnapshot();
+      return;
+    }
+    case 'release-task': {
+      const tid = e.target.closest('[data-task-id]')?.dataset.taskId;
+      if (!tid) return;
+      const res = await run(() => api.releaseTask(gid, tid), { success: '已放开' });
+      if (res?.snapshot) setSnap(res.snapshot);
+      else if (res) await refreshSnapshot();
+      return;
+    }
     case 'edit-task': {
       const tid = e.target.closest('[data-task-id]').dataset.taskId;
       const task = snap.tasks.find(t => t.id === tid);
@@ -844,10 +918,12 @@ async function handleAction(action, e) {
       if (!res) return;
       if (res.repo) {
         set({ repoInfo: res.repo, repo: res.repo.owner + '/' + res.repo.repo });
-        if (status) status.textContent = `已连接 ${res.repo.owner}/${res.repo.repo} · 默认分支 ${res.repo.defaultBranch}${res.repo.private ? ' · 私有仓库不可用' : ''}`;
+        const live = document.getElementById('repo-status');
+        if (live) live.textContent = `已连接 ${res.repo.owner}/${res.repo.repo} · 默认分支 ${res.repo.defaultBranch}${res.repo.private ? ' · 私有仓库不可用' : ''}`;
         toast('仓库可读');
       } else {
-        if (status) status.textContent = res.error || '仓库不可读';
+        const live = document.getElementById('repo-status');
+        if (live) live.textContent = res.error || '仓库不可读';
         toast(res.error || '仓库不可读', 'bad');
       }
       return;

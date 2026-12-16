@@ -3,10 +3,11 @@
 /**
  * GitHub submission checking.
  *
- * Reads a public repository's branches/commits/PRs and compares them with a
- * task's expected file list and acceptance criteria. It never edits content;
- * it only reports what is missing. Works without a token for public repos;
- * a read-only token raises rate limits and enables PR text checks.
+ * Reads a public repository's branches/commits/PRs. Whether this submission
+ * touched a file comes from the compare against the default branch, not from
+ * the whole tree. It never edits content; it only reports what is missing.
+ * Works without a token for public repos; a read-only token raises rate limits
+ * and enables PR text checks.
  */
 
 const API = 'https://api.github.com';
@@ -58,40 +59,43 @@ export async function repoInfo(repo) {
 
 /**
  * Inspect one member's branch.
- * @returns {Promise<{sha, branch, files, commitMessage, pr?: object}>}
+ * `files` is still every blob path on the branch. `changed` is only the
+ * compare against the default branch (base...head). `sizes` maps those blob
+ * paths to byte sizes from the tree listing.
+ * @returns {Promise<{sha, branch, files, commitMessage, author, pr, changed, sizes}>}
  */
 export async function branchSnapshot({ repo, branch }) {
-  const parsed = parseRepo(repo);
-  if (!parsed) throw new GitHubError(400, '仓库地址格式应为 owner/repo');
-  const base = `/repos/${parsed.owner}/${parsed.repo}`;
+  const info = await repoInfo(repo);
+  const base = `/repos/${info.owner}/${info.repo}`;
+  const defaultBranch = info.defaultBranch;
+  if (!defaultBranch) throw new GitHubError(502, '仓库没有默认分支，无法对比这次提交');
 
   let branchInfo;
   if (!branch) {
-    // fall back to the default branch
-    const info = await gh(base);
-    branchInfo = { name: info.default_branch, commit: { sha: info.default_branch } };
-    const commits = await gh(`${base}/commits?sha=${encodeURIComponent(info.default_branch)}&per_page=1`);
-    branchInfo = { name: info.default_branch, commit: commits[0] };
+    const commits = await gh(`${base}/commits?sha=${encodeURIComponent(defaultBranch)}&per_page=1`);
+    branchInfo = { name: defaultBranch, commit: commits[0] };
   } else {
-    const branches = await gh(`${base}/branches/${encodeURIComponent(branch)}`);
-    branchInfo = { name: branch, commit: branches.commit };
+    const found = await gh(`${base}/branches/${encodeURIComponent(branch)}`);
+    branchInfo = { name: branch, commit: found.commit };
   }
 
   const sha = branchInfo?.commit?.sha;
   if (!sha) throw new GitHubError(404, '找不到这个分支的提交');
 
-  const detail = await gh(`${base}/commits/${sha}`);
-  const tree = await gh(`${base}/git/trees/${sha}?recursive=1`);
-  const files = (tree.tree || []).filter(n => n.type === 'blob').map(n => n.path);
+  const [detail, tree, pr, changed] = await Promise.all([
+    gh(`${base}/commits/${sha}`),
+    gh(`${base}/git/trees/${sha}?recursive=1`),
+    loadPull(base, sha),
+    changedAgainstDefault(base, defaultBranch, sha)
+  ]);
 
-  let pr = null;
-  try {
-    const prs = await gh(`${base}/commits/${sha}/pulls`);
-    if (Array.isArray(prs) && prs.length) {
-      const p = prs[0];
-      pr = { number: p.number, title: p.title, body: p.body || '', state: p.state, htmlUrl: p.html_url };
-    }
-  } catch { /* optional */ }
+  const files = [];
+  const sizes = {};
+  for (const node of tree.tree || []) {
+    if (node.type !== 'blob') continue;
+    files.push(node.path);
+    if (typeof node.size === 'number') sizes[node.path] = node.size;
+  }
 
   return {
     sha,
@@ -99,8 +103,46 @@ export async function branchSnapshot({ repo, branch }) {
     files,
     commitMessage: detail?.commit?.message || '',
     author: detail?.author?.login || detail?.commit?.author?.name || '',
-    pr
+    pr,
+    changed,
+    sizes
   };
+}
+
+async function loadPull(base, sha) {
+  try {
+    const prs = await gh(`${base}/commits/${sha}/pulls`);
+    if (Array.isArray(prs) && prs.length) {
+      const p = prs[0];
+      return { number: p.number, title: p.title, body: p.body || '', state: p.state, htmlUrl: p.html_url };
+    }
+  } catch { /* optional */ }
+  return null;
+}
+
+/** Diff of head against the default branch. Never substitutes the full tree. */
+async function changedAgainstDefault(base, defaultBranch, sha) {
+  const spec = `${encodeURIComponent(defaultBranch)}...${encodeURIComponent(sha)}`;
+  let data;
+  try {
+    data = await gh(`${base}/compare/${spec}`);
+  } catch (err) {
+    const status = err instanceof GitHubError ? err.status : 502;
+    const reason = err instanceof Error ? err.message : '对比接口失败';
+    throw new GitHubError(status, `无法获取相对默认分支 ${defaultBranch} 的改动：${reason}`);
+  }
+  if (!Array.isArray(data?.files)) {
+    throw new GitHubError(502, `无法获取相对默认分支 ${defaultBranch} 的改动：对比结果没有文件列表`);
+  }
+  const changed = data.files.map(file => {
+    const item = { path: file.filename, status: file.status };
+    if (file.previous_filename) item.previousPath = file.previous_filename;
+    return item;
+  }).filter(item => item.path && item.status);
+  if (data.files.length > 0 && changed.length === 0) {
+    throw new GitHubError(502, `无法获取相对默认分支 ${defaultBranch} 的改动：对比结果没有可用的文件路径`);
+  }
+  return changed;
 }
 
 const TYPE_RULES = {
@@ -117,43 +159,100 @@ function fileKind(file) {
   return 'other';
 }
 
+/** Path equality, or scope + "/" as a prefix. Substring includes never counts. */
+function pathHits(file, scopePath) {
+  if (!file || !scopePath) return false;
+  if (file === scopePath) return true;
+  const prefix = scopePath.endsWith('/') ? scopePath : `${scopePath}/`;
+  return file.startsWith(prefix);
+}
+
+function isPresentChange(change) {
+  return !!(change && change.path && change.status !== 'removed');
+}
+
+function uniqueChangedPaths(changes) {
+  const out = [];
+  const seen = new Set();
+  for (const change of changes) {
+    if (!change || !change.path || seen.has(change.path)) continue;
+    seen.add(change.path);
+    out.push(change.path);
+  }
+  return out;
+}
+
+function byteSize(sizes, file) {
+  if (!sizes || !Object.prototype.hasOwnProperty.call(sizes, file)) return null;
+  const size = sizes[file];
+  return typeof size === 'number' && Number.isFinite(size) ? size : null;
+}
+
 /**
  * Compare a branch snapshot with a task.
+ * File and type checks use snapshot.changed (the diff), not the whole tree.
  * Checks are data, so the UI can show them one by one.
  */
 export function checkTask({ task, snapshot, expectedFiles }) {
   const checks = [];
-  const files = snapshot.files || [];
   const wanted = (expectedFiles && expectedFiles.length ? expectedFiles : task.files || []).filter(Boolean);
+  const changed = Array.isArray(snapshot.changed) ? snapshot.changed : null;
 
-  // 1. expected files present (path may be under a folder prefix)
-  if (wanted.length) {
-    const missing = wanted.filter(w => !files.some(f => f === w || f.endsWith('/' + w) || f.includes(w)));
+  if (!wanted.length) {
+    checks.push({ id: 'files', status: 'warn', title: '这份任务没写文件范围', detail: '在任务详情里补充后才能精确检查' });
+  } else if (changed) {
+    const missing = wanted.filter(w => !changed.some(c => isPresentChange(c) && pathHits(c.path, w)));
     checks.push(missing.length
       ? { id: 'files', status: 'fail', title: `缺少 ${missing.length} 个约定文件`, detail: missing.join('、') }
       : { id: 'files', status: 'pass', title: '约定文件齐全', detail: wanted.join('、') });
-  } else {
-    checks.push({ id: 'files', status: 'warn', title: '这份任务没写文件范围', detail: '在任务详情里补充后才能精确检查' });
+
+    const outside = uniqueChangedPaths(changed).filter(file => !wanted.some(w => pathHits(file, w)));
+    if (outside.length) {
+      checks.push({
+        id: 'boundary',
+        status: 'fail',
+        title: '改到了任务范围外的文件',
+        detail: outside.join('、')
+      });
+    }
   }
 
-  // 2. file types look sane (no binaries for a code task)
-  const kinds = new Set(files.map(fileKind));
-  const badTypes = files.filter(f => fileKind(f) === 'other');
-  if (!files.length) {
-    checks.push({ id: 'types', status: 'fail', title: '分支里没有文件', detail: '提交是空的' });
-  } else if (badTypes.length) {
-    checks.push({ id: 'types', status: 'warn', title: '有无法识别的文件类型', detail: badTypes.slice(0, 5).join('、') });
+  if (!changed) {
+    checks.push({
+      id: 'changed',
+      status: 'warn',
+      title: '没拿到分支相对默认分支的改动，无法核对这次提交',
+      detail: ''
+    });
   } else {
-    checks.push({ id: 'types', status: 'pass', title: '文件类型正常', detail: [...kinds].join(' / ') });
+    const paths = uniqueChangedPaths(changed);
+    const kinds = new Set(paths.map(fileKind));
+    const badTypes = paths.filter(f => fileKind(f) === 'other');
+    if (!paths.length) {
+      checks.push({ id: 'types', status: 'fail', title: '这次提交没有文件改动', detail: '提交是空的' });
+    } else if (badTypes.length) {
+      checks.push({ id: 'types', status: 'warn', title: '有无法识别的文件类型', detail: badTypes.slice(0, 5).join('、') });
+    } else {
+      checks.push({ id: 'types', status: 'pass', title: '文件类型正常', detail: [...kinds].join(' / ') });
+    }
+
+    const tiny = [];
+    const seenTiny = new Set();
+    for (const change of changed) {
+      if (!isPresentChange(change)) continue;
+      const kind = fileKind(change.path);
+      if (kind !== 'code' && kind !== 'doc') continue;
+      const size = byteSize(snapshot.sizes, change.path);
+      if (size === null || size >= 20 || seenTiny.has(change.path)) continue;
+      seenTiny.add(change.path);
+      tiny.push(change.path);
+    }
+    checks.push(tiny.length
+      ? { id: 'placeholder', status: 'warn', title: '有文件字节数过小，像占位', detail: tiny.join('、') }
+      : { id: 'placeholder', status: 'pass', title: '没有明显的占位文件', detail: '' });
   }
 
-  // 3. empty / placeholder files
-  const tiny = files.filter(f => /\.(js|ts|tsx|jsx|css|html|md)$/i.test(f) && f.length < 6);
-  checks.push(tiny.length
-    ? { id: 'placeholder', status: 'warn', title: '有文件名像占位', detail: tiny.join('、') }
-    : { id: 'placeholder', status: 'pass', title: '没有明显的占位文件', detail: '' });
-
-  // 4. acceptance criteria coverage, when the PR body exists
+  // Acceptance still comes from the PR body and the commit message.
   if (task.acceptance && task.acceptance.length) {
     const body = `${snapshot.pr?.body || ''}\n${snapshot.commitMessage || ''}`;
     if (!snapshot.pr) {

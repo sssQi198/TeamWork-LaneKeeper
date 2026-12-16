@@ -33,12 +33,19 @@ export class Db {
   reminders() { return this.store.read('reminders', {}); }
 
   saveUsers(v) { return this.store.write('users', v); }
+  updateUsers(mutate) { return this.store.update('users', [], mutate); }
   saveSessions(v) { return this.store.write('sessions', v); }
+  updateSessions(mutate) { return this.store.update('sessions', {}, mutate); }
   saveGroups(v) { return this.store.write('groups', v); }
+  updateGroups(mutate) { return this.store.update('groups', [], mutate); }
   saveMemberships(v) { return this.store.write('memberships', v); }
+  updateMemberships(mutate) { return this.store.update('memberships', [], mutate); }
   saveTasks(v) { return this.store.write('tasks', v); }
+  updateTasks(mutate) { return this.store.update('tasks', [], mutate); }
   saveApprovals(v) { return this.store.write('approvals', v); }
+  updateApprovals(mutate) { return this.store.update('approvals', {}, mutate); }
   saveSubmissions(v) { return this.store.write('submissions', v); }
+  updateSubmissions(mutate) { return this.store.update('submissions', [], mutate); }
   // Existing routes append system messages using read()+saveMessages(). Merge by id
   // inside the queue so these appends cannot overwrite concurrent chat commits.
   saveMessages(v) {
@@ -52,6 +59,7 @@ export class Db {
   }
   updateMessages(mutate) { return this.store.update('messages', [], mutate); }
   saveReminders(v) { return this.store.write('reminders', v); }
+  updateReminders(mutate) { return this.store.update('reminders', {}, mutate); }
 
   userByEmail(email) {
     const needle = String(email || '').trim().toLowerCase();

@@ -42,6 +42,8 @@ export const api = {
   addMember: (gid, payload) => request('POST', `/api/groups/${gid}/members`, payload),
   removeMember: (gid, mid) => request('DELETE', `/api/groups/${gid}/members/${mid}`),
   split: gid => request('POST', `/api/groups/${gid}/split`),
+  startRound: (gid, payload) => request('POST', `/api/groups/${gid}/rounds`, payload),
+  listRounds: gid => request('GET', `/api/groups/${gid}/rounds`),
 
   createTask: (gid, payload) => request('POST', `/api/groups/${gid}/tasks`, payload),
   patchTask: (gid, tid, payload) => request('PATCH', `/api/groups/${gid}/tasks/${tid}`, payload),

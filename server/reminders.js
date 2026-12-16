@@ -49,10 +49,11 @@ export function reminderText(group, stats, leftMs) {
 }
 
 export async function ackReminder(groupId, key) {
-  const all = db.reminders();
-  all[key] = { groupId, sentAt: new Date().toISOString() };
-  await db.saveReminders(all);
-  return all[key];
+  return db.updateReminders(all => {
+    const entry = { groupId, sentAt: new Date().toISOString() };
+    all[key] = entry;
+    return entry;
+  });
 }
 
 export function pendingReminders(group, stats, now = Date.now()) {

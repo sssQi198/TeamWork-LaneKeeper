@@ -17,17 +17,20 @@ export function leaderCheck(user, group) {
 }
 
 export function memberView(m) {
+  const user = m.userId ? db.userById(m.userId) : null;
   return {
     id: m.id,
     userId: m.userId || null,
     name: m.name,
     role: m.role || '组员',
     joinedAt: m.joinedAt,
-    placeholder: !m.userId
+    placeholder: !m.userId,
+    pending: Boolean(user && user.pending)
   };
 }
 
-export function taskView(t) {
+export function taskView(t, tasks) {
+  const siblings = tasks || (t.groupId ? db.tasksOf(t.groupId) : [t]);
   return {
     id: t.id,
     title: t.title,
@@ -38,7 +41,7 @@ export function taskView(t) {
     acceptance: t.acceptance || [],
     dependencyIds: t.dependencyIds || [],
     order: t.order,
-    drift: t.drift || null,
+    drift: describeDrift(t, siblings),
     updatedAt: t.updatedAt || null
   };
 }
@@ -52,21 +55,102 @@ export function projectView(group) {
     planSize: group.planSize || 0,
     status: GROUP_STATUS.includes(group.status) ? group.status : 'planning',
     publishedAt: group.publishedAt || null,
-    promptVersion: group.promptVersion || null
+    promptVersion: group.promptVersion || null,
+    mergeDoc: group.mergeDoc || null
   };
+}
+
+function memberCanConfirm(member) {
+  if (!member || !member.userId) return false;
+  const user = db.userById(member.userId);
+  return Boolean(user && !user.pending);
 }
 
 export function approvalView(group) {
   const approval = db.approvalOf(group.id);
-  const members = db.membersOf(group.id);
-  const signed = approval.signed.filter(id => members.some(m => m.id === id));
+  const members = db.membersOf(group.id).filter(memberCanConfirm);
+  const signed = (approval.signed || []).filter(id => members.some(member => member.id === id));
   return {
     signed,
     required: members.length,
     ready: members.length > 0 && signed.length === members.length,
-    missing: members.filter(m => !signed.includes(m.id)).map(m => m.id),
+    missing: members.filter(member => !signed.includes(member.id)).map(member => member.id),
     updatedAt: approval.updatedAt || null
   };
+}
+
+/** Clear this round of signatures. Confirmed plans return to planning; published plans stay locked. */
+export async function clearConfirmation(group) {
+  if (!group || group.status === 'published') return;
+  await db.updateApprovals(approvals => {
+    const approval = approvals[group.id];
+    if (approval && Array.isArray(approval.signed) && approval.signed.length) {
+      approvals[group.id] = { signed: [], updatedAt: new Date().toISOString() };
+    }
+  });
+  if (group.status !== 'confirmed') return;
+  await db.updateGroups(groups => {
+    const current = groups.find(item => item.id === group.id);
+    if (!current || current.status !== 'confirmed') return;
+    current.status = 'planning';
+    group.status = 'planning';
+  });
+}
+
+function listFiles(task) {
+  if (!Array.isArray(task.files)) return [];
+  const seen = new Set();
+  const files = [];
+  for (const file of task.files) {
+    if (typeof file !== 'string') continue;
+    const filePath = file.trim();
+    if (!filePath || seen.has(filePath)) continue;
+    seen.add(filePath);
+    files.push(filePath);
+  }
+  return files;
+}
+
+function pathsOverlap(left, right) {
+  if (left === right) return true;
+  return right.startsWith(`${left}/`) || left.startsWith(`${right}/`);
+}
+
+function describeDrift(task, tasks) {
+  const mine = listFiles(task);
+  const titles = [];
+  const overlapPaths = [];
+  const seenPaths = new Set();
+  for (const other of tasks) {
+    if (!other || other.id === task.id) continue;
+    const theirs = listFiles(other);
+    const hit = [];
+    const seenHit = new Set();
+    const addHit = filePath => {
+      if (seenHit.has(filePath)) return;
+      seenHit.add(filePath);
+      hit.push(filePath);
+    };
+    for (const own of mine) {
+      if (theirs.some(filePath => pathsOverlap(own, filePath))) addHit(own);
+    }
+    for (const filePath of theirs) {
+      if (mine.some(own => pathsOverlap(own, filePath))) addHit(filePath);
+    }
+    if (!hit.length) continue;
+    titles.push(`「${other.title || ''}」`);
+    for (const filePath of hit) {
+      if (seenPaths.has(filePath)) continue;
+      seenPaths.add(filePath);
+      overlapPaths.push(filePath);
+    }
+  }
+  const parts = [];
+  if (titles.length) parts.push(`和${titles.join('、')}的文件范围重叠：${overlapPaths.join('、')}`);
+  const known = new Set(tasks.map(item => item.id));
+  const deps = Array.isArray(task.dependencyIds) ? task.dependencyIds : [];
+  if (deps.some(id => !known.has(id))) parts.push('依赖了不存在的任务');
+  return parts.length ? parts.join('，') : null;
 }
 
 export function messageView(m) {
@@ -85,7 +169,8 @@ export function messageView(m) {
 export function snapshot(user, groupId) {
   const { group, membership } = groupOf(user, groupId);
   const members = db.membersOf(group.id).map(memberView);
-  const tasks = db.tasksOf(group.id).map(taskView);
+  const storedTasks = db.tasksOf(group.id);
+  const tasks = storedTasks.map(task => taskView(task, storedTasks));
   const submissions = db.submissionsOf(group.id);
   const approvals = approvalView(group);
   const ex = extras(group, { approvals, submissions, tasks });

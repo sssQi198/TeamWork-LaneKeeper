@@ -10,6 +10,8 @@ import { createMessagePoller } from './chat-sync.js';
 
 const app = document.getElementById('app');
 let routeVersion = 0;
+let deadlineNotice = null;
+let deadlineReminderTicket = 0;
 let syncStatus = 'connecting';
 const syncLabels = {
   connecting: '正在连接消息同步…',
@@ -46,6 +48,8 @@ function clearSession({ broadcast = true } = {}) {
   const uid = store.user.id;
   const cleared = clearChatSession(uid);
   chatPoller.reset();
+  deadlineNotice = null;
+  deadlineReminderTicket++;
   store.workspaceVersion++;
   store.user = null; store.groups = []; store.snap = null; store.groupId = null;
   store.authTab = 'login'; store.route = 'auth';
@@ -63,6 +67,11 @@ function clearSession({ broadcast = true } = {}) {
 window.addEventListener('focus', () => { syncChatLifecycle(); chatPoller.refresh(); });
 window.addEventListener('online', () => { syncChatLifecycle(); chatPoller.refresh(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveChatDraft(); syncChatLifecycle(); if (!document.hidden) chatPoller.refresh(); });
+app.addEventListener('click', event => {
+  const button = event.target.closest('[data-ack-reminder]');
+  if (!button || button.disabled) return;
+  void ackDeadlineReminder(button.dataset.ackReminder);
+});
 window.addEventListener('pagehide', () => { saveChatDraft(); cancelChatHistory(); chatPoller.stop(); });
 window.addEventListener('pageshow', () => syncChatLifecycle());
 window.addEventListener('storage', event => {
@@ -121,13 +130,16 @@ async function route() {
     return;
   }
   if (store.groupId === r.groupId && store.snap) {
+    const entering = store.route !== 'workspace';
     store.route = 'workspace';
     loadView(r.view);
     render();
+    if (entering) void refreshDeadlineReminder();
     return;
   }
   store.workspaceVersion++;
   store.groupId = r.groupId;
+  if (deadlineNotice && deadlineNotice.gid !== r.groupId) deadlineNotice = null;
   store.snap = null;
   store.repo = ''; store.repoInfo = null;
   store.view = r.view || 'board';
@@ -140,6 +152,7 @@ async function route() {
     if (version !== routeVersion) return;
     if (!snap) throw new Error('无法读取这个小组');
     render();
+    void refreshDeadlineReminder();
     await Promise.all([refreshSubmissions().catch(() => {}), loadRepo().catch(() => {})]);
     if (version !== routeVersion) return;
     if (store.view !== 'chat') render();
@@ -188,7 +201,10 @@ function onVisibility() {
     return;
   }
   syncPolling();
-  if (store.route === 'workspace' && store.groupId) void pollOnce({ fresh: true });
+  if (store.route === 'workspace' && store.groupId) {
+    void pollOnce({ fresh: true });
+    void refreshDeadlineReminder();
+  }
 }
 
 function pollOnce({ fresh = false } = {}) {
@@ -474,6 +490,125 @@ function renderGroups() {
   syncPolling();
 }
 
+/* ── 截止提醒 ──────────────────────────────────────────────── */
+/* 进入小组工作区，以及标签页从隐藏变为可见时各查一次。不挂在聊天轮询上。
+   关闭请求成功才从界面拿掉；失败则留着并提示。 */
+
+function projectDeadline() {
+  return store.snap?.project?.deadline || '';
+}
+
+function deadlineNoticeHtml() {
+  const notice = deadlineNotice;
+  if (!notice || notice.gid !== store.groupId || !projectDeadline()) return '';
+  return `
+    <div class="note deadline-note" data-deadline-reminder>
+      <div class="n-head">
+        ${icon('clock', 12)}
+        <span class="chip">截止提醒</span>
+        <span class="grow"></span>
+        <button class="btn ghost sm" type="button" data-ack-reminder="${esc(notice.key)}" ${notice.acking ? 'disabled' : ''}>${notice.acking ? '正在关闭…' : '关闭'}</button>
+      </div>
+      <p>${esc(notice.text)}</p>
+    </div>`;
+}
+
+function applyDeadlineNotice() {
+  if (store.route !== 'workspace' || !store.snap) return;
+  const main = app.querySelector('.main');
+  if (!main) return;
+  const existing = [...main.children].find(el => el.hasAttribute('data-deadline-reminder'));
+  const html = deadlineNoticeHtml();
+  if (!html) {
+    existing?.remove();
+    return;
+  }
+  const tpl = document.createElement('template');
+  tpl.innerHTML = html.trim();
+  const node = tpl.content.firstElementChild;
+  if (!node) return;
+  if (existing) existing.replaceWith(node);
+  else {
+    const topbar = [...main.children].find(el => el.classList.contains('topbar'));
+    if (topbar) topbar.insertAdjacentElement('afterend', node);
+    else main.prepend(node);
+  }
+}
+
+function sameDeadlineNotice(a, b) {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return a.gid === b.gid && a.key === b.key && a.text === b.text && !!a.acking === !!b.acking;
+}
+
+async function refreshDeadlineReminder() {
+  const gid = store.groupId;
+  const version = store.workspaceVersion;
+  const user = store.user;
+  if (!user || store.route !== 'workspace' || !gid || !store.snap) return;
+  if (!projectDeadline()) {
+    if (deadlineNotice) {
+      deadlineNotice = null;
+      applyDeadlineNotice();
+    }
+    return;
+  }
+  const ticket = ++deadlineReminderTicket;
+  try {
+    const data = await api.reminders(gid);
+    if (ticket !== deadlineReminderTicket) return;
+    if (store.user !== user || store.groupId !== gid || store.workspaceVersion !== version) return;
+    if (store.route !== 'workspace' || store.snap?.group?.id !== gid || !projectDeadline()) {
+      deadlineNotice = null;
+      applyDeadlineNotice();
+      return;
+    }
+    const pending = Array.isArray(data?.pending) ? data.pending : [];
+    const item = pending.find(entry => entry && entry.key);
+    const next = item ? {
+      gid,
+      key: String(item.key),
+      text: item.text == null ? '' : String(item.text),
+      acking: !!(deadlineNotice?.gid === gid && deadlineNotice.key === String(item.key) && deadlineNotice.acking)
+    } : null;
+    if (sameDeadlineNotice(deadlineNotice, next)) return;
+    deadlineNotice = next;
+    applyDeadlineNotice();
+  } catch (err) {
+    if (ticket !== deadlineReminderTicket) return;
+    console.warn(err);
+  }
+}
+
+async function ackDeadlineReminder(key) {
+  const gid = store.groupId;
+  const notice = deadlineNotice;
+  if (!gid || !notice || notice.gid !== gid || notice.key !== key || notice.acking) return;
+  notice.acking = true;
+  const button = app.querySelector('[data-ack-reminder]');
+  if (button) {
+    button.disabled = true;
+    button.textContent = '正在关闭…';
+  }
+  try {
+    await api.ackReminder(gid, key);
+    if (deadlineNotice?.gid === gid && deadlineNotice.key === key) {
+      deadlineNotice = null;
+      applyDeadlineNotice();
+    }
+  } catch (err) {
+    if (deadlineNotice?.gid === gid && deadlineNotice.key === key) {
+      deadlineNotice.acking = false;
+      const again = app.querySelector('[data-ack-reminder]');
+      if (again) {
+        again.disabled = false;
+        again.textContent = '关闭';
+      }
+    }
+    toast(`关闭失败，这条提醒还在。${errText(err)}`, 'bad');
+  }
+}
+
 /* workspace shell */
 function renderWorkspace() {
   const snap = store.snap;
@@ -523,6 +658,7 @@ function renderWorkspace() {
             ${project.status === 'published' ? '<span class="stat">已发布</span>' : `<span class="stat"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认</span>`}
           </div>
         </header>
+        ${deadlineNoticeHtml()}
         <div class="content" id="view-root"></div>
       </div>
     </div>`;

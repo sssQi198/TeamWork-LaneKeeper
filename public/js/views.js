@@ -17,6 +17,30 @@ const chatDelivery = createChatDelivery({
 
 /* ── helpers ───────────────────────────────────────────────── */
 
+let roundsCache = [];
+let roundsCacheGroupId = null;
+/** 已为哪个小组发起过「既往轮次」请求；同一小组只请求一次，切换小组后重新请求。 */
+let roundsRequestedFor = null;
+
+export async function loadRounds(gid) {
+  try {
+    const data = await api.listRounds(gid);
+    const next = data?.rounds || [];
+    // 已经切到别的小组：丢弃过期响应，避免把别组的轮次写进缓存。
+    if (store.groupId !== gid) return;
+    const same = roundsCacheGroupId === gid && JSON.stringify(next) === JSON.stringify(roundsCache);
+    roundsCache = next;
+    roundsCacheGroupId = gid;
+    if (!same && store.view === 'team' && store.groupId === gid) rerender();
+  } catch { /* 既往轮次加载失败时仍显示当前小组 */ }
+}
+
+function ensureRoundsLoaded(gid) {
+  if (!gid || roundsRequestedFor === gid) return;
+  roundsRequestedFor = gid;
+  void loadRounds(gid);
+}
+
 function errText(err) {
   if (err instanceof ApiError) return err.message;
   return err?.message || '操作失败';
@@ -87,7 +111,7 @@ export function boardView(snap) {
         <aside class="note">
           <div class="n-head">${icon('lanes', 12)}管家</div>
           <p>${published
-            ? '分工锁定后，改任务需要组长重新打开一轮。现在可以复制每人的提示词开工。'
+            ? '分工锁定后，要开下一轮请组长到「小组」页点「开始新一轮」。现在可以复制每人的提示词开工。'
             : `还差 ${missing} 人确认。确认只代表“我看过并同意这份分工”，不代表已经做完。`}</p>
           ${reminder?.label ? `<div class="tiny faint">距离截止 ${esc(reminder.label)}</div>` : ''}
         </aside>
@@ -228,7 +252,10 @@ function approvalView(snap) {
 /* ── team ──────────────────────────────────────────────────── */
 
 export function teamView(snap) {
+  ensureRoundsLoaded(store.groupId);
   const { members, me, group, project, stats } = snap;
+  const published = project.status === 'published';
+  const rounds = Array.isArray(snap.rounds) ? snap.rounds : (roundsCacheGroupId === store.groupId ? roundsCache : []);
   const lead = members.find(m => m.userId === group.leaderId);
   return `
     <section>
@@ -250,11 +277,11 @@ export function teamView(snap) {
             <div class="member">
               <span class="avatar" aria-hidden="true">${esc(m.name.slice(0, 1))}</span>
               <div class="m-main">
-                <b>${esc(m.name)}${m.id === group.leaderId ? ' <span class="tag">组长</span>' : ''}${m.id === me.id ? ' <span class="tag">我</span>' : ''}${m.placeholder ? ' <span class="tag">未注册</span>' : ''}</b>
-                <span>${esc(m.role)}${m.userId ? '' : ' · 还没有账号'}</span>
+                <b>${esc(m.name)}${m.userId === group.leaderId ? ' <span class="tag">组长</span>' : ''}${m.id === me.id ? ' <span class="tag">我</span>' : ''}${m.placeholder ? ' <span class="tag">未注册</span>' : ''}${m.pending ? ' <span class="tag">待注册</span>' : ''}</b>
+                <span>${esc(m.role)}${m.userId && !m.pending ? '' : ' · 还没有账号'}</span>
               </div>
               <div class="m-side">
-                ${stats.approvals.signed.includes(m.id) ? '已确认' : '待确认'}
+                ${(m.placeholder || m.pending) ? '不计入确认' : (stats.approvals.signed.includes(m.id) ? '已确认' : '待确认')}
                 ${me.isLeader && m.id !== me.id && project.status !== 'published'
                   ? `<button class="btn ghost sm" type="button" data-action="remove-member" data-member-id="${esc(m.id)}" title="移除成员">移除</button>`
                   : ''}
@@ -275,9 +302,11 @@ export function teamView(snap) {
           <h2>拆分</h2>
           <span class="tiny faint">按当前人数重新拆一次；会清空已有的确认</span>
           <div class="right">
+            ${published && me.isLeader ? `<button class="btn sm primary" type="button" data-action="start-round">${icon('refresh', 12)}开始新一轮</button>` : ''}
             <button class="btn sm" type="button" data-action="resplit" ${project.status !== 'planning' ? 'disabled' : ''}>${icon('lanes', 12)}按 ${members.length} 人重新拆分</button>
           </div>
         </div>
+        ${!published ? '<p class="small muted" style="line-height:1.75">发布之后才能开始下一轮。</p>' : ''}
         <p class="small muted" style="line-height:1.75">拆分依据是作业要求里的能力域：界面、接口、管家、提交检查、合并文档。每份任务都会带上文件边界和验收清单，拆完后还没有负责人，由组员在分工板认领。发布后会生成对应的成员提示词。</p>
       </div>
 
@@ -285,12 +314,45 @@ export function teamView(snap) {
         <div class="panel-head"><h2>项目设置</h2>${me.isLeader ? '' : '<span class="tiny faint">只有组长可以修改</span>'}</div>
         <form data-form="project">
           <div class="field"><label>项目名称</label><input class="input" name="name" value="${esc(project.name)}" ${me.isLeader ? '' : 'disabled'} /></div>
-          <div class="field"><label>公开仓库 <span class="hint">owner/repo，用于提交检查</span></label><input class="input mono" name="repo" value="${esc(project.repo)}" placeholder="owner/repo" ${me.isLeader ? '' : 'disabled'} /></div>
+          <div class="field"><label>公开仓库 <span class="hint">${published ? '已发布，换仓库请开始新一轮' : 'owner/repo，用于提交检查'}</span></label><input class="input mono" name="repo" value="${esc(project.repo)}" placeholder="owner/repo" ${me.isLeader && !published ? '' : 'disabled'} /></div>
           <div class="field"><label>截止时间</label><input class="input" name="deadline" type="datetime-local" value="${esc(toLocal(project.deadline))}" ${me.isLeader ? '' : 'disabled'} /></div>
           ${me.isLeader ? '<button class="btn primary" type="submit">保存设置</button>' : ''}
         </form>
       </div>
+
+      <div class="panel">
+        <div class="panel-head"><h2>既往轮次</h2><span class="tiny faint">已归档的轮次，只读</span></div>
+        ${rounds.length ? rounds.map(roundRow).join('') : '<p class="small muted">还没有归档的轮次。</p>'}
+      </div>
     </section>`;
+}
+
+function roundRow(r) {
+  const version = r.promptVersion ? '<span>版本 ' + esc(r.promptVersion) + '</span>' : '';
+  const deadlineText = r.deadline ? fmtWhen(r.deadline) : '未设置';
+  const when = fmtWhen(r.archivedAt || r.publishedAt);
+  return '<div class="round">'
+    + '<div class="r-head">'
+    + '<b>第 ' + esc(r.number) + ' 轮</b>'
+    + '<span class="tiny faint">' + esc(when) + '</span>'
+    + '<span class="grow"></span>'
+    + '<span class="tiny faint">' + (r.tasks || []).length + ' 份任务 · ' + (r.submissions || []).length + ' 份提交</span>'
+    + '</div>'
+    + '<div class="r-meta">'
+    + '<span>仓库 ' + esc(r.repo || '未设置') + '</span>'
+    + '<span>截止 ' + esc(deadlineText) + '</span>'
+    + version
+    + '</div>'
+    + '<details class="round-brief"><summary>作业要求</summary><pre>' + esc(r.brief || '') + '</pre></details>'
+    + '</div>';
+}
+
+function fmtWhen(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  const p = n => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
 }
 
 function toLocal(iso) {
@@ -314,9 +376,10 @@ export function submissionsView(snap) {
         <p>成员把分支推到组长的公开仓库，这里读取提交并核对约定文件与验收项。只报缺口，不改内容。</p>
         <div class="repo-bar">
           ${icon('github', 14)}
-          <input class="input" id="repo-input" value="${esc(store.repo || project.repo || '')}" placeholder="owner/repo" ${me.isLeader ? '' : 'disabled'} />
-          ${me.isLeader ? '<button class="btn sm" type="button" data-action="save-repo">保存仓库</button>' : ''}
+          <input class="input" id="repo-input" value="${esc(store.repo || project.repo || '')}" placeholder="owner/repo" ${me.isLeader && !published ? '' : 'disabled'} />
+          ${me.isLeader && !published ? '<button class="btn sm" type="button" data-action="save-repo">保存仓库</button>' : ''}
           <button class="btn sm" type="button" data-action="load-repo">${icon('refresh', 12)}校验</button>
+          ${published ? '<span class="tiny faint">已发布，换仓库请开始新一轮</span>' : ''}
         </div>
         <div id="repo-status" class="small faint"></div>
       </div>
@@ -660,7 +723,7 @@ export function openTaskEditor(snap, task) {
     </div>
     <div class="field"><label>文件边界 <span class="hint">一行一个</span></label><textarea class="textarea" data-f="files" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.files || []).join('\n'))}</textarea></div>
     <div class="field"><label>验收清单 <span class="hint">一行一条</span></label><textarea class="textarea" data-f="acceptance" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.acceptance || []).join('\n'))}</textarea></div>
-    ${published ? '<p class="tiny faint">已发布，任务锁定。需要修改时让组长在「小组」页重新打开一轮。</p>' : ''}
+    ${published ? '<p class="tiny faint">已发布，任务锁定。要做下一份作业时，让组长在「小组」页点「开始新一轮」。</p>' : ''}
   `;
   const { dialog, close } = openModal({
     title: task.title,
@@ -826,6 +889,38 @@ async function handleAction(action, e) {
   switch (action) {
     case 'copy-invite':
       return copy(snap.group.inviteCode);
+    case 'start-round': {
+      openModal({
+        title: '开始新一轮',
+        sub: '当前任务和提交会归档。成员和群聊还在。',
+        body: `
+          <div class="field"><label>新仓库 <span class="hint">owner/repo，可以先留空</span></label><input class="input mono" data-f="repo" placeholder="owner/repo" /></div>
+          <div class="field"><label>新作业要求 <span class="hint">至少 20 个字</span></label><textarea class="textarea" data-f="brief" rows="5"></textarea></div>
+          <div class="field"><label>新截止时间 <span class="hint">可以先不填</span></label><input class="input" data-f="deadline" type="datetime-local" /></div>`,
+        actions: [
+          { label: '取消', onClick: ({ close }) => close() },
+          {
+            label: '开始',
+            kind: 'primary',
+            onClick: async ({ dialog, close }) => {
+              const repo = dialog.querySelector('[data-f="repo"]')?.value.trim() || '';
+              const brief = dialog.querySelector('[data-f="brief"]')?.value.trim() || '';
+              const rawDeadline = dialog.querySelector('[data-f="deadline"]')?.value || '';
+              const payload = { repo, brief };
+              if (rawDeadline) payload.deadline = new Date(rawDeadline).toISOString();
+              const res = await run(() => api.startRound(gid, payload), { success: '新一轮已开始' });
+              if (!res) return;
+              close();
+              roundsCache = res.rounds || [];
+              roundsCacheGroupId = gid;
+              if (res.snapshot) setSnap(res.snapshot);
+              else await refreshSnapshot();
+            }
+          }
+        ]
+      });
+      return;
+    }
     case 'resplit': {
       const res = await run(() => api.split(gid), { success: '已重新拆分' });
       if (res) { setSnap(res); rerender(); }

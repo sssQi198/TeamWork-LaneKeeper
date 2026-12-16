@@ -98,11 +98,13 @@ export async function submitWork(req, res, groupId) {
     createdAt: now,
     note: String(body.note || '').slice(0, 500)
   };
-  const all = db.submissions();
-  // keep the latest submission per task; history is not needed by the product
-  const cleaned = all.filter(s => !(s.groupId === group.id && s.taskId === task.id));
-  cleaned.push(submission);
-  await db.saveSubmissions(cleaned);
+  await db.updateSubmissions(all => {
+    // keep the latest submission per task; history is not needed by the product
+    for (let i = all.length - 1; i >= 0; i--) {
+      if (all[i].groupId === group.id && all[i].taskId === task.id) all.splice(i, 1);
+    }
+    all.push(submission);
+  });
 
   const gap = checks.find(c => c.status !== 'pass');
   await db.saveMessages([
@@ -124,21 +126,25 @@ export async function submitWork(req, res, groupId) {
 export async function recheck(req, res, groupId, submissionId) {
   const user = requireUser(req);
   const { group } = groupOf(user, groupId);
-  const all = db.submissions();
-  const s = all.find(x => x.id === submissionId && x.groupId === group.id);
-  if (!s) throw bad('提交不存在');
+  const existing = db.submissions().find(x => x.id === submissionId && x.groupId === group.id);
+  if (!existing) throw bad('提交不存在');
   if (group.leaderId !== user.id) throw forbidden('只有组长可以重新检查');
 
-  const task = db.taskById(s.taskId);
-  const snapshot = await branchSnapshot({ repo: s.repo, branch: s.branch });
+  const task = db.taskById(existing.taskId);
+  const snapshot = await branchSnapshot({ repo: existing.repo, branch: existing.branch });
   const { checks, status } = checkTask({ task, snapshot });
-  s.checks = checks;
-  s.status = status;
-  s.checkedAt = new Date().toISOString();
-  s.files = snapshot.files;
-  s.sha = snapshot.sha;
-  await db.saveSubmissions(all);
-  sendJson(res, 200, { submission: submissionView(s, group) });
+
+  const updated = await db.updateSubmissions(all => {
+    const s = all.find(x => x.id === submissionId && x.groupId === group.id);
+    if (!s) throw bad('提交不存在');
+    s.checks = checks;
+    s.status = status;
+    s.checkedAt = new Date().toISOString();
+    s.files = snapshot.files;
+    s.sha = snapshot.sha;
+    return s;
+  });
+  sendJson(res, 200, { submission: submissionView(updated, group) });
 }
 
 /** GET /api/groups/:gid/repo — validate the configured repository. */
@@ -161,9 +167,13 @@ export async function setRepo(req, res, groupId) {
   leaderCheck(user, group);
   const body = await readJson(req);
   const repo = String(body.repo || '').trim();
-  const groups = db.groups();
-  const g = groups.find(x => x.id === group.id);
-  g.repo = repo;
-  await db.saveGroups(groups);
+  await db.updateGroups(groups => {
+    const g = groups.find(x => x.id === group.id);
+    if (!g) throw conflict('小组不存在', 'group_missing');
+    if (g.status === 'published' && repo !== (g.repo || '')) {
+      throw conflict('已发布，换仓库请开始新一轮', 'repo_locked');
+    }
+    g.repo = repo;
+  });
   sendJson(res, 200, { repo });
 }

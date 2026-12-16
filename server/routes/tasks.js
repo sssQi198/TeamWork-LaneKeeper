@@ -1,7 +1,7 @@
 ﻿import { db, newId } from '../db.js';
 import { requireUser } from '../auth.js';
 import { bad, conflict, forbidden, notFound, readJson, sendJson } from '../lib/http.js';
-import { groupOf, leaderCheck, ensureEditable, taskView, approvalView, snapshot } from '../model.js';
+import { groupOf, leaderCheck, ensureEditable, taskView, snapshot, clearConfirmation } from '../model.js';
 
 const MAX_TASKS = 32;
 
@@ -15,35 +15,32 @@ export async function patchTask(req, res, groupId, taskId) {
   if (!task || task.groupId !== group.id) throw notFound('任务不存在');
   if (group.leaderId !== user.id) throw forbidden('只有组长能改分工内容');
 
-  const tasks = db.tasks();
-  const target = tasks.find(t => t.id === task.id);
-
   if (body.title !== undefined) {
     const title = String(body.title).trim();
     if (!title) throw bad('标题不能为空', 'title_required');
     if (title.length > 60) throw bad('标题最多 60 个字');
-    target.title = title;
   }
-  if (body.goal !== undefined) target.goal = String(body.goal || '').trim().slice(0, 2000);
-  if (body.files !== undefined) {
-    if (!Array.isArray(body.files)) throw bad('文件范围需要是数组');
-    target.files = body.files.map(f => String(f).trim()).filter(Boolean).slice(0, 20);
-  }
-  if (body.acceptance !== undefined) {
-    if (!Array.isArray(body.acceptance)) throw bad('验收清单需要是数组');
-    target.acceptance = body.acceptance.map(a => String(a).trim()).filter(Boolean).slice(0, 20);
-  }
+  if (body.files !== undefined && !Array.isArray(body.files)) throw bad('文件范围需要是数组');
+  if (body.acceptance !== undefined && !Array.isArray(body.acceptance)) throw bad('验收清单需要是数组');
+  let ownerId;
   if (body.ownerId !== undefined) {
     const member = db.membershipById(String(body.ownerId));
     if (!member || member.groupId !== group.id) throw bad('负责人不在这个小组');
-    target.ownerId = member.id;
+    ownerId = member.id;
   }
-  target.updatedAt = new Date().toISOString();
-  await db.saveTasks(tasks);
 
-  // any structural edit invalidates the confirmation round
-  const approval = approvalView(group);
-  if (approval.signed.length) await db.saveApproval(group.id, []);
+  const target = await db.updateTasks(tasks => {
+    const t = tasks.find(x => x.id === task.id);
+    if (!t || t.groupId !== group.id) throw notFound('任务不存在');
+    if (body.title !== undefined) t.title = String(body.title).trim();
+    if (body.goal !== undefined) t.goal = String(body.goal || '').trim().slice(0, 2000);
+    if (body.files !== undefined) t.files = body.files.map(f => String(f).trim()).filter(Boolean).slice(0, 20);
+    if (body.acceptance !== undefined) t.acceptance = body.acceptance.map(a => String(a).trim()).filter(Boolean).slice(0, 20);
+    if (ownerId !== undefined) t.ownerId = ownerId;
+    t.updatedAt = new Date().toISOString();
+    return t;
+  });
+  await clearConfirmation(group);
 
   sendJson(res, 200, { task: taskView(target) });
 }
@@ -74,10 +71,8 @@ export async function createTask(req, res, groupId) {
     drift: null,
     updatedAt: new Date().toISOString()
   };
-  const all = db.tasks();
-  all.push(task);
-  await db.saveTasks(all);
-  await db.saveApproval(group.id, []);
+  await db.updateTasks(all => { all.push(task); });
+  await clearConfirmation(group);
   sendJson(res, 201, { task: taskView(task) });
 }
 
@@ -87,27 +82,28 @@ function assertPlanning(group, actionLabel) {
   throw conflict(`只有草拟中可以${actionLabel}`, 'not_planning');
 }
 
-async function clearApprovals(group) {
-  const approval = approvalView(group);
-  if (approval.signed.length) await db.saveApproval(group.id, []);
-}
-
 /** POST /api/groups/:gid/tasks/:tid/claim — current member, planning only. */
 export async function claimTask(req, res, groupId, taskId) {
   const user = requireUser(req);
   const { group, membership } = groupOf(user, groupId);
-  const tasks = db.tasks();
-  const target = tasks.find(t => t.id === taskId && t.groupId === group.id);
-  if (!target) throw notFound('任务不存在');
+  const existing = db.tasks().find(t => t.id === taskId && t.groupId === group.id);
+  if (!existing) throw notFound('任务不存在');
   assertPlanning(group, '认领');
-  if (target.ownerId && target.ownerId !== membership.id) {
+  if (existing.ownerId && existing.ownerId !== membership.id) {
     throw conflict('这份任务已经有人认领了', 'already_claimed');
   }
-  if (target.ownerId !== membership.id) {
-    target.ownerId = membership.id;
-    target.updatedAt = new Date().toISOString();
-    await db.saveTasks(tasks);
-    await clearApprovals(group);
+
+  let target = existing;
+  if (existing.ownerId !== membership.id) {
+    target = await db.updateTasks(tasks => {
+      const t = tasks.find(x => x.id === taskId && x.groupId === group.id);
+      if (!t) throw notFound('任务不存在');
+      if (t.ownerId && t.ownerId !== membership.id) throw conflict('这份任务已经有人认领了', 'already_claimed');
+      t.ownerId = membership.id;
+      t.updatedAt = new Date().toISOString();
+      return t;
+    });
+    await clearConfirmation(group);
   }
   sendJson(res, 200, { task: taskView(target), snapshot: snapshot(user, group.id) });
 }
@@ -116,19 +112,28 @@ export async function claimTask(req, res, groupId, taskId) {
 export async function releaseTask(req, res, groupId, taskId) {
   const user = requireUser(req);
   const { group, membership } = groupOf(user, groupId);
-  const tasks = db.tasks();
-  const target = tasks.find(t => t.id === taskId && t.groupId === group.id);
-  if (!target) throw notFound('任务不存在');
+  const existing = db.tasks().find(t => t.id === taskId && t.groupId === group.id);
+  if (!existing) throw notFound('任务不存在');
   assertPlanning(group, '放开');
-  if (!target.ownerId) throw conflict('这份任务还没有负责人', 'unclaimed');
-  if (target.ownerId !== membership.id) {
+  if (!existing.ownerId) throw conflict('这份任务还没有负责人', 'unclaimed');
+  if (existing.ownerId !== membership.id) {
     if (group.leaderId === user.id) throw forbidden('组长不能替别人放开');
     throw forbidden('只能放开自己认领的那份');
   }
-  target.ownerId = null;
-  target.updatedAt = new Date().toISOString();
-  await db.saveTasks(tasks);
-  await clearApprovals(group);
+
+  const target = await db.updateTasks(tasks => {
+    const t = tasks.find(x => x.id === taskId && x.groupId === group.id);
+    if (!t) throw notFound('任务不存在');
+    if (!t.ownerId) throw conflict('这份任务还没有负责人', 'unclaimed');
+    if (t.ownerId !== membership.id) {
+      if (group.leaderId === user.id) throw forbidden('组长不能替别人放开');
+      throw forbidden('只能放开自己认领的那份');
+    }
+    t.ownerId = null;
+    t.updatedAt = new Date().toISOString();
+    return t;
+  });
+  await clearConfirmation(group);
   sendJson(res, 200, { task: taskView(target), snapshot: snapshot(user, group.id) });
 }
 
@@ -138,13 +143,16 @@ export async function deleteTask(req, res, groupId, taskId) {
   const { group } = groupOf(user, groupId);
   leaderCheck(user, group);
   ensureEditable(group);
-  const all = db.tasks();
-  const target = all.find(t => t.id === taskId && t.groupId === group.id);
-  if (!target) throw notFound('任务不存在');
-  const remaining = all.filter(t => t.id !== taskId);
-  remaining.filter(t => t.groupId === group.id).sort((a, b) => a.order - b.order).forEach((t, i) => { t.order = i; });
-  await db.saveTasks(remaining);
-  await db.saveApproval(group.id, []);
+  const existing = db.tasks().find(t => t.id === taskId && t.groupId === group.id);
+  if (!existing) throw notFound('任务不存在');
+
+  await db.updateTasks(all => {
+    const idx = all.findIndex(t => t.id === taskId && t.groupId === group.id);
+    if (idx < 0) throw notFound('任务不存在');
+    all.splice(idx, 1);
+    all.filter(t => t.groupId === group.id).sort((a, b) => a.order - b.order).forEach((t, i) => { t.order = i; });
+  });
+  await clearConfirmation(group);
   sendJson(res, 200, { ok: true });
 }
 

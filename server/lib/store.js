@@ -44,14 +44,26 @@ export class Store {
 
   async commit(name, value) {
     const tmp = `${this.file(name)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    let tmpHandle;
+    let dirHandle;
     try {
       const body = JSON.stringify(value, null, 2);
       await fs.promises.mkdir(this.dir, { recursive: true });
-      await fs.promises.writeFile(tmp, body, 'utf8');
+      tmpHandle = await fs.promises.open(tmp, 'w');
+      await tmpHandle.writeFile(body, 'utf8');
+      await tmpHandle.sync();
+      await tmpHandle.close();
+      tmpHandle = null;
       await fs.promises.rename(tmp, this.file(name));
+      dirHandle = await fs.promises.open(this.dir, 'r');
+      await dirHandle.sync();
+      await dirHandle.close();
+      dirHandle = null;
       this.cache.set(name, copy(value));
     } catch (err) {
       // Best-effort cleanup must never hide the original write failure.
+      if (tmpHandle) { try { await tmpHandle.close(); } catch {} }
+      if (dirHandle) { try { await dirHandle.close(); } catch {} }
       try { await fs.promises.unlink(tmp); } catch {}
       throw storageError(err);
     }

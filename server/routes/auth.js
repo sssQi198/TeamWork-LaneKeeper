@@ -41,21 +41,22 @@ export async function register(req, res) {
   const body = await readJson(req);
   const { name, email, password, role } = validateRegister(body);
 
-  const users = db.users();
-  const existing = users.find(u => u.email === email);
-  if (existing && !existing.pending) throw conflict('这个邮箱已经注册过了，直接登录', 'email_taken');
+  const seen = db.users().find(u => u.email === email);
+  if (seen && !seen.pending) throw conflict('这个邮箱已经注册过了，直接登录', 'email_taken');
 
   const passwordHash = await hashPassword(password);
-  let user;
-  if (existing && existing.pending) {
-    // claim an invited seat: keep the same id so group memberships stay valid
-    existing.name = name;
-    existing.passwordHash = passwordHash;
-    existing.pending = false;
-    existing.role = role || existing.role || '组员';
-    user = existing;
-  } else {
-    user = {
+  const user = await db.updateUsers(users => {
+    const existing = users.find(u => u.email === email);
+    if (existing && !existing.pending) throw conflict('这个邮箱已经注册过了，直接登录', 'email_taken');
+    if (existing && existing.pending) {
+      // claim an invited seat: keep the same id so group memberships stay valid
+      existing.name = name;
+      existing.passwordHash = passwordHash;
+      existing.pending = false;
+      existing.role = role || existing.role || '组员';
+      return existing;
+    }
+    const created = {
       id: newId('u'),
       name,
       email,
@@ -64,9 +65,20 @@ export async function register(req, res) {
       pending: false,
       createdAt: new Date().toISOString()
     };
-    users.push(user);
+    users.push(created);
+    return created;
+  });
+  // A pending seat just became a real account: it now counts toward confirmation.
+  // Reopen any confirmed groups so they don't stay confirmed without this person.
+  // Published groups stay locked.
+  const invitedGroupIds = db.memberships().filter(m => m.userId === user.id).map(m => m.groupId);
+  if (invitedGroupIds.length) {
+    await db.updateGroups(groups => {
+      for (const g of groups) {
+        if (g.status === 'confirmed' && invitedGroupIds.includes(g.id)) g.status = 'planning';
+      }
+    });
   }
-  await db.saveUsers(users);
   await createSession(res, user.id);
   sendJson(res, 201, { user: publicUser(user) });
 }
@@ -104,18 +116,19 @@ export async function me(req, res) {
 export async function patchMe(req, res) {
   const user = requireUser(req);
   const body = await readJson(req);
-  const users = db.users();
-  const target = users.find(u => u.id === user.id);
   if (body.name !== undefined) {
     const name = String(body.name).trim();
     if (!name || name.length > 24) throw bad('名字长度不对');
-    target.name = name;
   }
-  if (body.role !== undefined) target.role = String(body.role).trim().slice(0, 24);
-  await db.saveUsers(users);
+  const target = await db.updateUsers(users => {
+    const found = users.find(u => u.id === user.id);
+    if (body.name !== undefined) found.name = String(body.name).trim();
+    if (body.role !== undefined) found.role = String(body.role).trim().slice(0, 24);
+    return found;
+  });
   // keep membership display names in sync
-  const memberships = db.memberships();
-  for (const m of memberships) if (m.userId === user.id) m.name = target.name;
-  await db.saveMemberships(memberships);
+  await db.updateMemberships(memberships => {
+    for (const m of memberships) if (m.userId === user.id) m.name = target.name;
+  });
   sendJson(res, 200, { user: publicUser(target) });
 }

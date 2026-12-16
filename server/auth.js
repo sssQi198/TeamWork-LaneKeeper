@@ -7,19 +7,19 @@ import { setCookie } from './lib/http.js';
 const COOKIE = 'lk_session';
 
 export async function createSession(res, userId) {
-  const sessions = db.sessions();
   const id = randomToken(32);
   const now = Date.now();
-  sessions[id] = {
-    userId,
-    createdAt: new Date(now).toISOString(),
-    expiresAt: new Date(now + config.sessionTtlDays * 86400e3).toISOString()
-  };
-  // opportunistic cleanup
-  for (const [k, v] of Object.entries(sessions)) {
-    if (Date.parse(v.expiresAt) < now) delete sessions[k];
-  }
-  await db.saveSessions(sessions);
+  await db.updateSessions(sessions => {
+    sessions[id] = {
+      userId,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + config.sessionTtlDays * 86400e3).toISOString()
+    };
+    // opportunistic cleanup
+    for (const [k, v] of Object.entries(sessions)) {
+      if (Date.parse(v.expiresAt) < now) delete sessions[k];
+    }
+  });
   setCookie(res, COOKIE, signSession(id, config.sessionSecret), {
     maxAge: config.sessionTtlDays * 86400,
     secure: /^https:/.test(config.publicOrigin)
@@ -34,9 +34,7 @@ export async function destroySession(req, res) {
     const value = decodeURIComponent(match.slice(COOKIE.length + 1));
     const id = readSignedSession(value, config.sessionSecret);
     if (id) {
-      const sessions = db.sessions();
-      delete sessions[id];
-      await db.saveSessions(sessions);
+      await db.updateSessions(sessions => { delete sessions[id]; });
     }
   }
   setCookie(res, COOKIE, '', { maxAge: 0 });

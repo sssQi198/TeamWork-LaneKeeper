@@ -233,6 +233,14 @@ svg { display: block; }
 .note .n-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--faint); }
 .note .n-head svg { width: 12px; height: 12px; }
 .note p { font-size: 11.5px; line-height: 1.7; color: var(--muted); }
+.main > .deadline-note {
+  margin: 0;
+  padding: 12px 32px;
+  border-left: 0;
+  border-top: 0;
+  border-bottom: 1px solid var(--hair);
+  background: var(--paper);
+}
 
 .brief { border-top: 1px solid var(--hair); border-bottom: 1px solid var(--hair); margin-bottom: 4px; }
 .brief summary {
@@ -454,6 +462,7 @@ dialog.modal::backdrop { background: rgba(20, 22, 19, 0.32); }
   .rail-nav a[aria-current="page"] svg { color: var(--ink); }
   .main { padding-bottom: 56px; }
   .topbar { padding: 9px 14px; }
+  .main > .deadline-note { padding-left: 14px; padding-right: 14px; }
   .top-actions .deadline span { display: none; }
   .content { padding: 24px 16px 80px; }
   .approval { gap: 10px; }

@@ -14,21 +14,24 @@ export async function signApproval(req, res, groupId) {
 
   const action = body.action === 'revoke' ? 'revoke' : 'sign';
   const current = approvalView(group);
-  const signed = new Set(current.signed);
-  if (!signed.has(membership.id)) {
+  if (!current.signed.includes(membership.id)) {
     // A member cannot confirm before they have a task.
     const owns = db.tasksOf(group.id).some(t => t.ownerId === membership.id);
     if (!owns) throw conflict('你还没有认领任务，先在分工板认领一份', 'no_task_assigned');
   }
-  if (action === 'sign') signed.add(membership.id); else signed.delete(membership.id);
 
-  await db.saveApproval(group.id, [...signed]);
+  await db.updateApprovals(approvals => {
+    const entry = approvals[group.id] || { signed: [], updatedAt: null };
+    const signed = new Set(entry.signed || []);
+    if (action === 'sign') signed.add(membership.id); else signed.delete(membership.id);
+    approvals[group.id] = { signed: [...signed], updatedAt: new Date().toISOString() };
+  });
 
   const next = approvalView(group);
-  const groups = db.groups();
-  const g = groups.find(x => x.id === group.id);
-  if (g.status !== 'published') g.status = next.ready ? 'confirmed' : 'planning';
-  await db.saveGroups(groups);
+  await db.updateGroups(groups => {
+    const g = groups.find(x => x.id === group.id);
+    if (g && g.status !== 'published') g.status = next.ready ? 'confirmed' : 'planning';
+  });
 
   sendJson(res, 200, { approvals: next });
 }
@@ -71,13 +74,16 @@ export async function publish(req, res, groupId) {
   });
   const protocol = mergeProtocol({ project: { name: group.projectName || group.name }, tasks, members });
 
-  const groups = db.groups();
-  const g = groups.find(x => x.id === group.id);
-  g.status = 'published';
-  g.publishedAt = new Date().toISOString();
-  g.promptVersion = version;
-  g.promptContract = CONTRACT_VERSION;
-  await db.saveGroups(groups);
+  const published = await db.updateGroups(groups => {
+    const g = groups.find(x => x.id === group.id);
+    if (!g) throw conflict('小组不存在', 'group_missing');
+    g.status = 'published';
+    g.publishedAt = new Date().toISOString();
+    g.promptVersion = version;
+    g.promptContract = CONTRACT_VERSION;
+    g.mergeDoc = protocol;
+    return g;
+  });
 
   await db.saveMessages([
     ...db.messages(),
@@ -93,7 +99,7 @@ export async function publish(req, res, groupId) {
 
   sendJson(res, 200, {
     version,
-    publishedAt: g.publishedAt,
+    publishedAt: published.publishedAt,
     prompts,
     protocol,
     snapshot: snapshot(user, group.id)

@@ -1,5 +1,6 @@
 ﻿import { config, hasLlm, resolveLlm } from './config.js';
 import { builtinMethodsPrompt } from './builtinSkills.js';
+import { taskDrift } from './drift.js';
 import { approvalView } from './model.js';
 
 /**
@@ -33,7 +34,7 @@ export function buildContext(group, membership, db) {
       ownerId: t.ownerId,
       acceptance: t.acceptance || [],
       files: t.files || [],
-      drift: !!t.drift
+      drift: taskDrift(t, tasks)
     })),
     submissions: submissions.map(s => {
       const task = tasks.find(t => t.id === s.taskId);
@@ -93,7 +94,7 @@ function ruleAnswer(text, ctx) {
   }
 
   if (/(冲突|接口|对齐|合并)/.test(q)) {
-    const drifted = ctx.tasks.filter(t => t.drift);
+    const drifted = ctx.tasks.filter(t => typeof t.drift === 'string' && t.drift.indexOf('文件范围重叠') !== -1);
     if (!drifted.length) return '没有发现接口冲突。';
     return `有 ${drifted.length} 处要先对齐：${drifted.map(t => `${t.order + 1}. ${t.title}`).join('、')}。`;
   }

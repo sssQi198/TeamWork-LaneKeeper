@@ -13,6 +13,8 @@ import { signApproval, publish, listPrompts } from './routes/approvals.js';
 import { listMessages, postMessage, askAgent } from './routes/chat.js';
 import { listSubmissions, submitWork, recheck, getRepo, setRepo } from './routes/submissions.js';
 import { getReminders, ack } from './routes/reminders.js';
+import { startRound, listRounds } from './routes/rounds.js';
+import { startSubmissionPolling } from './poll.js';
 
 const JSON_LIMIT = 1_000_000;
 
@@ -68,6 +70,10 @@ add('POST', '/api/groups/:gid/submissions', submitWork);
 add('POST', '/api/groups/:gid/submissions/:sid/check', recheck);
 add('GET', '/api/groups/:gid/repo', getRepo);
 add('PATCH', '/api/groups/:gid/repo', setRepo);
+
+/* rounds */
+add('POST', '/api/groups/:gid/rounds', startRound);
+add('GET', '/api/groups/:gid/rounds', listRounds);
 
 /* reminders */
 add('GET', '/api/groups/:gid/reminders', getReminders);
@@ -172,6 +178,7 @@ const server = http.createServer(async (req, res) => {
 function boot() {
   const dataDir = config.dataDir;
   fs.mkdirSync(dataDir, { recursive: true });
+  startSubmissionPolling();
   server.listen(config.port, config.host, () => {
     const url = `http://${config.host}:${config.port}`;
     console.log('');

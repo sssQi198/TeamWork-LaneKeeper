@@ -256,7 +256,7 @@ export async function resplit(req, res, groupId) {
   const members = db.membersOf(group.id);
   if (!members.length) throw bad('小组还没有成员');
   const brief = group.brief;
-  const split = splitBrief({ brief, members: members.map(m => ({ ...m, leader: m.userId === group.leaderId })), projectName: group.name, slots: group.planSize });
+  const split = splitBrief({ brief, members: members.map(m => ({ ...m, leader: m.userId === group.leaderId })), projectName: group.name, slots: members.length });
 
   const newTasks = split.tasks.map((t, i) => ({
     id: newId('t'),

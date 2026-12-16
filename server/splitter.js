@@ -79,7 +79,7 @@ export function splitBrief({ brief, members, projectName = '小组作业', slots
   if (!Array.isArray(members) || members.length === 0) throw new Error('members required');
   const areas = detectAreas(brief);
   const requirements = collectRequirements(brief);
-  const count = Math.max(1, Math.min(12, Number(slots) || members.length));
+  const count = Math.max(1, Math.min(32, Number(slots) || members.length));
 
   // Keep interface work first: other pieces plug into it.
   const shellIndex = areas.findIndex(a => a.key === 'shell');

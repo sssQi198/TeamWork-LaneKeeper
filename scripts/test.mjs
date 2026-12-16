@@ -184,6 +184,25 @@ async function main() {
   const leaked = await main.memberC.get(`/api/groups/${gid}/tasks/nope/prompt`);
   ok('missing prompt is 404', leaked.status === 404);
 
+  // 4 members in a group originally created with planSize=3 must resplit into 4 tasks
+  const created4 = await leader.post('/api/groups', { name: '四人小组', brief, deadline, planSize: 3, repo: '' });
+  ok('create group with planSize 3', created4.status === 201 && created4.data?.snapshot?.tasks?.length === 3);
+  const gid4 = created4.data?.group?.id;
+  const invite4 = created4.data?.group?.inviteCode;
+  for (const [idx, name] of [[1, '成员二'], [2, '成员三'], [3, '成员四']]) {
+    const memberClient = new Client();
+    const regM = await memberClient.post('/api/auth/register', { name, email: email('m4_' + idx), password: 'member-pass-1', role: '组员' });
+    ok(`register 4-group ${name}`, regM.status === 201);
+    const joinM = await memberClient.post('/api/groups/join', { code: invite4 });
+    ok(`4-group ${name} joins`, joinM.status === 200);
+  }
+  const resplit4 = await leader.post(`/api/groups/${gid4}/split`);
+  ok(
+    'resplit matches 4 actual members even when planSize was 3',
+    resplit4.status === 200 && resplit4.data?.members?.length === 4 && resplit4.data?.tasks?.length === 4,
+    `members=${resplit4.data?.members?.length}, tasks=${resplit4.data?.tasks?.length}`
+  );
+
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);
 }

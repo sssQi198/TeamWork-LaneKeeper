@@ -45,7 +45,7 @@ function memoryStorage() {
     getItem: key => data.get(key) ?? null, setItem: (key, value) => data.set(key, value), removeItem: key => data.delete(key) };
 }
 
-function harness({ slowBackground = false, pendingPages = false, ignoreAbort = false, browserStorage = memoryStorage(), pendingSends = false, withHistory = false } = {}) {
+function harness({ slowBackground = false, pendingPages = false, ignoreAbort = false, browserStorage = memoryStorage(), pendingSends = false, withHistory = false, snapshotOverride = null } = {}) {
   const window = eventTarget(), document = { ...eventTarget(), visibilityState: 'visible', hidden: false, activeElement: null };
   const nodes = new Map(), timers = new Map(), calls = [], sends = [], histories = [], errors = [];
   let timerId = 0, workspaceRenders = 0;
@@ -85,7 +85,10 @@ function harness({ slowBackground = false, pendingPages = false, ignoreAbort = f
   const location = { hash: '#/g/A/chat', reload() { throw new Error('unexpected reload'); } };
   const api = {
     me: async () => ({ user: { id: 'me', name: 'Member', email: 'member@test.local' }, groups: [{ id: 'A', name: 'A' }, { id: 'B', name: 'B' }] }),
-    snapshot: async gid => ({ ...fixture(gid), messageHistory: { beforeId: `${gid}-initial`, hasMore: withHistory } }),
+    snapshot: async gid => {
+      const base = { ...fixture(gid), messageHistory: { beforeId: `${gid}-initial`, hasMore: withHistory } };
+      return snapshotOverride ? snapshotOverride(gid, base) : base;
+    },
     messageHistoryPage(gid, cursor, signal) {
       const request = { gid, cursor, signal, ...deferred() }; histories.push(request);
       if (!ignoreAbort) signal.addEventListener('abort', () => request.reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
@@ -187,7 +190,8 @@ test('initial slow background loading does not swallow hash navigation away from
   await h.bootPromise; await flush();
   assert.equal(h.store.view, 'board');
   assert.equal(h.calls.length, 1);
-  assert.equal(h.timers.size, 0);
+  const nonPollTimers = [...h.timers.values()].filter(t => t.delay !== 5000);
+  assert.equal(nonPollTimers.length, 0);
 });
 
 test('initial background responses and incoming polls retain the existing compose node, draft and focus', async () => {
@@ -355,4 +359,38 @@ test('history button requests the snapshot cursor and navigation cancels late hi
   await h.logout(); assert.equal(request.signal.aborted, true);
   request.resolve({ messages: [message('logout-old')], previousCursor: 'logout-old', hasMore: false });
   await closing; assert.equal(h.store.snap, null);
+});
+
+test('5-second workspace polling retains compose node, draft, selection, and focus even when snapshot changes', async () => {
+  let signed = [];
+  const h = harness({
+    snapshotOverride: (_gid, base) => ({
+      ...base,
+      stats: { ...base.stats, approvals: { ...base.stats.approvals, signed: [...signed] } }
+    })
+  });
+  await h.bootPromise; await flush();
+  const compose = h.nodes.get('compose');
+  compose.value = '正在输入一半的中文';
+  compose.selectionStart = 4;
+  compose.selectionEnd = 4;
+  compose.focus();
+  const rendered = h.workspaceRenders;
+  await h.tick(5000);
+  assert.equal(h.workspaceRenders, rendered);
+  assert.equal(h.nodes.get('compose'), compose);
+  assert.equal(compose.value, '正在输入一半的中文');
+  assert.equal(h.document.activeElement, compose);
+  assert.equal(compose.selectionStart, 4);
+  assert.equal(compose.selectionEnd, 4);
+  signed = ['membership'];
+  await h.tick(5000);
+  assert.equal(h.workspaceRenders, rendered);
+  assert.equal(h.nodes.get('compose'), compose);
+  assert.equal(compose.value, '正在输入一半的中文');
+  assert.equal(h.document.activeElement, compose);
+  assert.equal(compose.selectionStart, 4);
+  assert.equal(compose.selectionEnd, 4);
+  await h.logout();
+  assert.equal(h.timers.size, 0);
 });

@@ -477,8 +477,16 @@ function clearSentDraft(gid, sentText) {
 
 let historyRequest = null;
 
-export function chatView(snap) {
+export function chatAsideStatsHtml(snap) {
   const { stats, project } = snap;
+  return `
+    <div><span>确认</span><b>${stats.approvals.signed.length}/${stats.approvals.required}</b></div>
+    <div><span>发布</span><b>${project.status === 'published' ? esc(project.promptVersion || '已发布') : '未发布'}</b></div>
+    <div><span>提交</span><b>${stats.submissions} 份</b></div>
+    <div><span>缺口</span><b>${stats.failing + stats.warning} 份</b></div>`;
+}
+
+export function chatView(snap) {
   const local = chatSession.get(store.user.id, snap.group.id);
   const messages = visibleChatMessages(snap);
   return `
@@ -506,12 +514,7 @@ export function chatView(snap) {
         <aside class="chat-aside">
           <div>
             <h3>当前状态</h3>
-            <div class="kv">
-              <div><span>确认</span><b>${stats.approvals.signed.length}/${stats.approvals.required}</b></div>
-              <div><span>发布</span><b>${project.status === 'published' ? esc(project.promptVersion || '已发布') : '未发布'}</b></div>
-              <div><span>提交</span><b>${stats.submissions} 份</b></div>
-              <div><span>缺口</span><b>${stats.failing + stats.warning} 份</b></div>
-            </div>
+            <div class="kv" id="chat-aside-kv">${chatAsideStatsHtml(snap)}</div>
           </div>
           <div>
             <h3>可以这样问</h3>
@@ -567,7 +570,7 @@ function restoreChatAnchor(log, anchor) {
   return true;
 }
 
-function updateChatLog({ scrollToBottom = false, prependHistory = false } = {}) {
+export function updateChatLog({ scrollToBottom = false, prependHistory = false } = {}) {
   if (store.route !== 'workspace' || store.view !== 'chat' || !store.snap || !store.user) return;
   const log = document.getElementById('chat-log');
   if (!log) return;
@@ -588,7 +591,7 @@ function historyControls(history) {
     <span class="tiny${history.error ? ' history-error' : ' faint'}" role="status">${esc(history.error || '')}</span>`;
 }
 
-function updateHistoryControls() {
+export function updateHistoryControls() {
   if (store.route !== 'workspace' || store.view !== 'chat') return;
   const controls = document.getElementById('chat-history-controls');
   if (controls) controls.innerHTML = historyControls(store.snap?.messageHistory);
@@ -764,13 +767,38 @@ export function openTaskEditor(snap, task) {
 
 /* ── snapshot + state orchestration ───────────────────────── */
 
-export async function refreshSnapshot() {
+function snapshotCoreKey(snap) {
+  if (!snap) return '';
+  return JSON.stringify({
+    group: snap.group,
+    project: snap.project,
+    me: snap.me,
+    members: snap.members,
+    tasks: snap.tasks,
+    stats: snap.stats,
+    canPublish: snap.canPublish,
+    reminder: snap.reminder
+  });
+}
+
+export async function refreshSnapshot({ onlyIfChanged = false, beforeApply = null } = {}) {
   const gid = store.groupId, version = store.workspaceVersion, user = store.user;
   if (!gid || !user) return;
   const snap = await api.snapshot(gid);
   if (store.groupId !== gid || store.workspaceVersion !== version || store.user !== user) return;
-  store.repo = store.repo || snap.project.repo || '';
-  setSnap(snap);
+  if (onlyIfChanged && store.snap?.group?.id === snap.group?.id) {
+    if (snapshotCoreKey(store.snap) === snapshotCoreKey(snap)) {
+      receiveChatMessages(gid, snap.messages || []);
+      return snap;
+    }
+  }
+  const restore = typeof beforeApply === 'function' ? beforeApply() : null;
+  try {
+    store.repo = store.repo || snap.project.repo || '';
+    setSnap(snap);
+  } finally {
+    if (typeof restore === 'function') restore();
+  }
   return snap;
 }
 

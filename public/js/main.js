@@ -2,9 +2,10 @@ import { api, ApiError } from './api.js';
 import { esc, icon, toast, copy } from './ui.js';
 import { store, set, parseRoute, setSnap, loadView, setRerender } from './store.js';
 import {
-  boardView, teamView, submissionsView, chatView,
+  boardView, teamView, submissionsView, chatView, chatAsideStatsHtml,
   bindWorkspace, refreshSnapshot, refreshSubmissions, errText, receiveChatMessages,
-  saveChatDraft, restoreChatCompose, clearChatSession, cancelChatHistory
+  saveChatDraft, restoreChatCompose, clearChatSession, cancelChatHistory,
+  updateChatLog, updateHistoryControls
 } from './views.js';
 import { createMessagePoller } from './chat-sync.js';
 
@@ -48,6 +49,7 @@ function clearSession({ broadcast = true } = {}) {
   const uid = store.user.id;
   const cleared = clearChatSession(uid);
   chatPoller.reset();
+  stopPolling();
   deadlineNotice = null;
   deadlineReminderTicket++;
   store.workspaceVersion++;
@@ -72,8 +74,8 @@ app.addEventListener('click', event => {
   if (!button || button.disabled) return;
   void ackDeadlineReminder(button.dataset.ackReminder);
 });
-window.addEventListener('pagehide', () => { saveChatDraft(); cancelChatHistory(); chatPoller.stop(); });
-window.addEventListener('pageshow', () => syncChatLifecycle());
+window.addEventListener('pagehide', () => { saveChatDraft(); cancelChatHistory(); chatPoller.stop(); stopPolling(); });
+window.addEventListener('pageshow', () => { syncChatLifecycle(); syncPolling(); });
 window.addEventListener('storage', event => {
   if (event.key !== 'lanekeeper:chat:logout' || !event.newValue || !store.user) return;
   try {
@@ -182,7 +184,7 @@ const TEXT_SKIP = new Set(['hidden', 'button', 'submit', 'reset', 'checkbox', 'r
 
 function stopPolling() {
   if (!pollTimer) return;
-  clearInterval(pollTimer);
+  clearTimeout(pollTimer);
   pollTimer = null;
 }
 
@@ -192,7 +194,12 @@ function syncPolling() {
     stopPolling();
     return;
   }
-  if (!pollTimer) pollTimer = setInterval(() => { void pollOnce(); }, POLL_MS);
+  if (!pollTimer) {
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      void pollOnce().finally(() => { syncPolling(); });
+    }, POLL_MS);
+  }
 }
 
 function onVisibility() {
@@ -223,7 +230,9 @@ function pollOnce({ fresh = false } = {}) {
       return () => {
         restoreFocus(focus);
         restoreChat(chat);
-        if (window.scrollX !== scrollX || window.scrollY !== scrollY) window.scrollTo(scrollX, scrollY);
+        if (typeof window.scrollTo === 'function' && (window.scrollX !== scrollX || window.scrollY !== scrollY)) {
+          window.scrollTo(scrollX, scrollY);
+        }
       };
     }
   }).catch(err => {
@@ -237,10 +246,11 @@ function pollOnce({ fresh = false } = {}) {
 }
 
 function isTextField(el) {
-  if (!el || !app.contains(el)) return false;
+  if (!el) return false;
+  if (typeof app.contains === 'function' && !app.contains(el)) return false;
   if (el.tagName === 'TEXTAREA') return true;
   if (el.tagName !== 'INPUT') return false;
-  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  const type = (el.getAttribute?.('type') || 'text').toLowerCase();
   return !TEXT_SKIP.has(type);
 }
 
@@ -273,8 +283,9 @@ function captureFocus() {
 
 function restoreFocus(saved) {
   if (!saved) return;
-  const el = app.querySelector(saved.selector);
+  const el = typeof app.querySelector === 'function' ? app.querySelector(saved.selector) : null;
   if (!isTextField(el)) return;
+  if (document.activeElement === el) return;
   el.value = saved.value;
   el.focus({ preventScroll: true });
   if (saved.start != null && typeof el.setSelectionRange === 'function') {
@@ -302,7 +313,56 @@ function restoreChat(saved) {
 
 /* ── render ────────────────────────────────────────────────── */
 
+function hasLiveChatCompose(snap) {
+  if (store.route !== 'workspace' || store.view !== 'chat' || !snap || !store.user) return false;
+  const root = document.getElementById('view-root');
+  if (!root) return false;
+  const ta = root.querySelector?.('form.chat-compose textarea[name="text"]')
+    || document.querySelector?.('.chat-compose textarea');
+  if (!ta) return false;
+  return ta.dataset?.chatUser === String(store.user.id)
+    && ta.dataset?.chatGroup === String(snap.group.id);
+}
+
+function updateChatWorkspaceInPlace(snap) {
+  const { group, project, me, stats, reminder } = snap;
+  const level = reminder?.level || '';
+  const navCounts = { board: snap.tasks.length, team: snap.members.length, submissions: stats.submissions };
+  for (const [view, count] of Object.entries(navCounts)) {
+    const badge = app.querySelector?.(`[data-nav="${view}"] .count`);
+    if (badge) badge.textContent = String(count);
+  }
+  const railGroup = app.querySelector?.('.rail .names span');
+  if (railGroup) railGroup.textContent = group.name;
+  const railMeta = app.querySelector?.('.rail-meta');
+  if (railMeta) {
+    railMeta.innerHTML = `${project.status === 'published' ? `已发布 ${esc(project.promptVersion || '')}` : '草拟中'}<br />${esc(store.groups.find(g => g.id === group.id)?.role || me.role || '')}`;
+  }
+  const topTitle = app.querySelector?.('.topbar .t-title');
+  if (topTitle) {
+    topTitle.innerHTML = `<b>${esc(project.name || group.name)}</b><span>${me.isLeader ? '组长' : '组员'} · ${snap.members.length} 人 · ${snap.tasks.length} 份任务</span>`;
+  }
+  const topActions = app.querySelector?.('.topbar .top-actions');
+  if (topActions) {
+    topActions.innerHTML = `
+      ${reminder?.label ? `<span class="deadline ${esc(level)}" title="截止时间">${icon('clock', 13)}<span>截止</span><b>${esc(reminder.label)}</b></span>` : ''}
+      ${project.status === 'published' ? '<span class="stat">已发布</span>' : `<span class="stat"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认</span>`}`;
+  }
+  applyDeadlineNotice();
+  const asideKv = document.getElementById('chat-aside-kv');
+  if (asideKv) asideKv.innerHTML = chatAsideStatsHtml(snap);
+  updateHistoryControls();
+  updateChatLog({ scrollToBottom: false });
+  updateSyncStatus();
+}
+
 function render() {
+  if (hasLiveChatCompose(store.snap)) {
+    syncChatLifecycle();
+    updateChatWorkspaceInPlace(store.snap);
+    syncPolling();
+    return;
+  }
   saveChatDraft();
   syncChatLifecycle();
   if (store.route === 'auth') return renderAuth();

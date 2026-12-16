@@ -46,6 +46,8 @@ export const api = {
   createTask: (gid, payload) => request('POST', `/api/groups/${gid}/tasks`, payload),
   patchTask: (gid, tid, payload) => request('PATCH', `/api/groups/${gid}/tasks/${tid}`, payload),
   deleteTask: (gid, tid) => request('DELETE', `/api/groups/${gid}/tasks/${tid}`),
+  claimTask: (gid, tid) => request('POST', `/api/groups/${gid}/tasks/${tid}/claim`),
+  releaseTask: (gid, tid) => request('POST', `/api/groups/${gid}/tasks/${tid}/release`),
 
   sign: (gid, action = 'sign') => request('POST', `/api/groups/${gid}/approvals`, { action }),
   publish: gid => request('POST', `/api/groups/${gid}/publish`),

@@ -8,7 +8,7 @@ import { register, login, logout, me, patchMe } from './routes/auth.js';
 import {
   createGroup, joinGroup, getSnapshot, patchGroup, addMember, removeMember, resplit
 } from './routes/groups.js';
-import { patchTask, createTask, deleteTask, getPrompt } from './routes/tasks.js';
+import { patchTask, createTask, deleteTask, getPrompt, claimTask, releaseTask } from './routes/tasks.js';
 import { signApproval, publish, listPrompts } from './routes/approvals.js';
 import { listMessages, postMessage, askAgent } from './routes/chat.js';
 import { listSubmissions, submitWork, recheck, getRepo, setRepo } from './routes/submissions.js';
@@ -48,6 +48,8 @@ add('POST', '/api/groups/:gid/split', resplit);
 add('POST', '/api/groups/:gid/tasks', createTask);
 add('PATCH', '/api/groups/:gid/tasks/:tid', patchTask);
 add('DELETE', '/api/groups/:gid/tasks/:tid', deleteTask);
+add('POST', '/api/groups/:gid/tasks/:tid/claim', claimTask);
+add('POST', '/api/groups/:gid/tasks/:tid/release', releaseTask);
 add('GET', '/api/groups/:gid/tasks/:tid/prompt', getPrompt);
 
 /* approvals + publishing */
@@ -92,7 +94,7 @@ async function handleApi(req, res, pathname) {
   // CSRF guard: browser requests that mutate state must be JSON and same-origin.
   if (!SAFE_METHODS.has(method)) {
     const origin = req.headers.origin;
-    if (origin && !sameOrigin(origin)) throw forbidden('跨站请求被拒绝');
+    if (origin && !sameOrigin(origin, req.headers.host)) throw forbidden('跨站请求被拒绝');
     const site = req.headers['sec-fetch-site'];
     if (site && site !== 'same-origin' && site !== 'none') throw forbidden('跨站请求被拒绝');
   }
@@ -110,12 +112,15 @@ async function handleApi(req, res, pathname) {
   return false;
 }
 
-function sameOrigin(origin) {
+function sameOrigin(origin, requestHost) {
   try {
-    const u = new URL(origin);
-    const host = u.host;
-    const expected = config.publicOrigin ? new URL(config.publicOrigin).host : null;
-    return host === expected || host === `127.0.0.1:${config.port}` || host === `localhost:${config.port}`;
+    const host = new URL(origin).host.toLowerCase();
+    const expected = config.publicOrigin ? new URL(config.publicOrigin).host.toLowerCase() : "";
+    const request = String(requestHost || "").trim().toLowerCase();
+    return host === expected
+      || (request !== "" && host === request)
+      || host === `127.0.0.1:${config.port}`
+      || host === `localhost:${config.port}`;
   } catch { return false; }
 }
 

@@ -18,7 +18,7 @@ export async function signApproval(req, res, groupId) {
   if (!signed.has(membership.id)) {
     // A member cannot confirm before they have a task.
     const owns = db.tasksOf(group.id).some(t => t.ownerId === membership.id);
-    if (!owns) throw conflict('你还没有分到任务，先让组长指派', 'no_task_assigned');
+    if (!owns) throw conflict('你还没有认领任务，先在分工板认领一份', 'no_task_assigned');
   }
   if (action === 'sign') signed.add(membership.id); else signed.delete(membership.id);
 

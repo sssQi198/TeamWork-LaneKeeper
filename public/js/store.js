@@ -4,8 +4,23 @@ import { mergeMessages } from './chat-sync.js';
 
 const listeners = new Set();
 let rerenderFn = null;
+/** True while the registered render is on the stack. Nested emit must not paint again. */
+let rendering = false;
+let snapEpoch = 0;
+
 export function setRerender(fn) { rerenderFn = fn; }
-export function rerender() { if (rerenderFn) rerenderFn(); }
+export function rerender() { paint(); }
+export function getSnapEpoch() { return snapEpoch; }
+
+function paint() {
+  if (!rerenderFn || rendering) return;
+  rendering = true;
+  try {
+    rerenderFn();
+  } finally {
+    rendering = false;
+  }
+}
 
 export const store = {
   user: null,
@@ -28,8 +43,12 @@ export const store = {
 };
 
 export function set(patch) {
-  Object.assign(store, patch);
-  emit();
+  let changed = false;
+  for (const key of Object.keys(patch)) {
+    if (!Object.is(store[key], patch[key])) changed = true;
+    store[key] = patch[key];
+  }
+  if (changed) emit();
 }
 
 export function subscribe(fn) {
@@ -41,6 +60,7 @@ export function emit() {
   for (const fn of listeners) {
     try { fn(store); } catch (err) { console.error(err); }
   }
+  paint();
 }
 
 /** Navigate to #/g/<id>/<view> or #/groups. */
@@ -82,6 +102,7 @@ export function setSnap(snap) {
   snap.messages = mergeMessages(previous, snap.messages);
   store.snap = snap;
   store.reminder = snap.reminder || null;
+  snapEpoch += 1;
   emit();
 }
 

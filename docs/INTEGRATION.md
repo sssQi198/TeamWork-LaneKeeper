@@ -10,7 +10,15 @@
 
 配置后，管家会先把「项目数据」作为系统消息发给模型，再让模型回答；模型失败时自动回落到规则引擎。
 
-在 `.env` 里填：
+要启用 DeepSeek，设置 `LLM_PROVIDER=deepseek` 和 `LLM_API_KEY`，地址和模型可留空。留空时地址为 `https://api.deepseek.com/v1`，模型为 `deepseek-chat`。显式填写了 `LLM_BASE_URL` 或 `LLM_MODEL` 时，使用填写值，不会被默认值覆盖。`LLM_PROVIDER` 只接受空或 `deepseek`。
+
+```env
+LLM_PROVIDER=deepseek
+LLM_API_KEY=sk-...
+LLM_TIMEOUT_MS=20000
+```
+
+也可以接任何 **OpenAI 兼容**的 `/chat/completions` 接口（自建 vLLM、OneAPI、Moonshot…）。此时不要设置 `LLM_PROVIDER`，并写上地址和模型。地址需要已经包含 `/v1`，请求会发到 `${baseUrl}/chat/completions`。
 
 ```env
 LLM_BASE_URL=https://api.openai.com/v1
@@ -19,11 +27,10 @@ LLM_MODEL=gpt-4o-mini
 LLM_TIMEOUT_MS=20000
 ```
 
-- 任何 **OpenAI 兼容**的 `/chat/completions` 接口都可以（自建 vLLM、OneAPI、DeepSeek、Moonshot…）。
 - 系统提示词在 `server/agent.js` 的 `SYSTEM` 常量里，核心约束是：只能引用给定数据、不编造提交、不修改数据。
 - 每次回答附带的 `evidence` 会记录确认数、提交数、缺谁，便于排查。
 
-安全建议：给模型单独一把 Key，只放在服务器 `.env` 里，不要提交到仓库。
+安全建议：给模型单独一把 Key，只放在服务器 `.env` 里，不要提交到仓库，也不要写进日志。
 
 ---
 

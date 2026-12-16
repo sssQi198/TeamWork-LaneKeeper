@@ -18,6 +18,16 @@ const chatDelivery = createChatDelivery({
 /* ── helpers ───────────────────────────────────────────────── */
 
 let roundsCache = [];
+
+export async function loadRounds(gid) {
+  try {
+    const data = await api.listRounds(gid);
+    const next = data?.rounds || [];
+    const same = JSON.stringify(next) === JSON.stringify(roundsCache);
+    roundsCache = next;
+    if (!same && store.view === 'team' && store.groupId === gid) rerender();
+  } catch { /* 既往轮次加载失败时仍显示当前小组 */ }
+}
 let roundsCacheGroupId = null;
 /** 已为哪个小组发起过「既往轮次」请求；同一小组只请求一次，切换小组后重新请求。 */
 let roundsRequestedFor = null;
@@ -67,13 +77,24 @@ function rerenderSnap(data) {
 const memberOf = (snap, id) => snap?.members.find(m => m.id === id) || null;
 const taskOwner = (snap, task) => memberOf(snap, task.ownerId);
 
+function roleBadge(isLeader) {
+  return isLeader
+    ? '<span class="role-badge leader">★ 组长</span>'
+    : '<span class="role-badge member">○ 组员</span>';
+}
+
+function statusPill(type, text) {
+  const symbols = { ok: '✓', warn: '◷', danger: '!', draft: '◌', mine: '●', other: '●' };
+  const sym = symbols[type] || '●';
+  return `<span class="status-pill ${esc(type)}"><span class="sym">${sym}</span><span>${esc(text)}</span></span>`;
+}
+
 /* ── board ─────────────────────────────────────────────────── */
 
 export function boardView(snap) {
   const { project, tasks, members, stats, me, group, reminder } = snap;
   const published = project.status === 'published';
   const missing = stats.approvals.required - stats.approvals.signed.length;
-  const mine = tasks.filter(t => t.ownerId === me.id);
   const sorted = store.taskSort === 'owner'
     ? [...tasks].sort((a, b) => (a.ownerId || '').localeCompare(b.ownerId || '') || a.order - b.order)
     : [...tasks].sort((a, b) => a.order - b.order);
@@ -88,41 +109,63 @@ export function boardView(snap) {
             <li>${missing} 人全部确认后，组长点「发布分工」，任务锁定并生成每人的提示词。</li>
           </ol>
         </div>
-        <button class="btn sm" data-go="team">去补成员</button>
+        <button class="btn action sm" data-go="team">去补成员</button>
       </div>`
     : '';
 
+  const summaryPill = published
+    ? statusPill('ok', `已发布锁定 ${project.promptVersion || 'v1'}`)
+    : stats.approvals.ready
+      ? statusPill('ok', `全员已确认 (${stats.approvals.signed.length}/${stats.approvals.required})`)
+      : statusPill('warn', `等待确认 (${stats.approvals.signed.length}/${stats.approvals.required}) · 还差 ${missing} 人`);
+
   return `
     <section class="board">
-      <div class="board-head">
-        <div>
-          <h1 class="board-title">${esc(project.name || group.name)}</h1>
-          <p class="board-intro">${published
-            ? '分工已发布，任务锁定。每份任务下方有对应的成员提示词，提交到仓库后回到「提交」核对缺口。'
-            : '按人数拆成子任务，写清各自要交的东西。每个人确认后，组长才能发布。'}</p>
-          <div class="board-stats">
-            <span class="stat"><b>${members.length}</b> 人</span>
-            <span class="stat"><b>${tasks.length}</b> 份子任务</span>
-            <span class="stat"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认</span>
-            ${published ? `<span class="stat">版本 <b>${esc(project.promptVersion || 'v1')}</b></span>` : ''}
-            ${stats.failing ? `<span class="stat chip warn">${stats.failing} 份提交有缺口</span>` : ''}
+      <div class="lk-block board-summary">
+        <div class="board-summary-body">
+          <div class="board-head">
+            <div>
+              <h1 class="board-title">${esc(project.name || group.name)}</h1>
+              <p class="board-intro">${published
+                ? '分工已发布，任务锁定。每份任务下方有对应的成员提示词，提交到仓库后回到「提交」核对缺口。'
+                : '按人数拆成子任务，写清各自要交的东西。每个人确认后，组长才能发布。'}</p>
+              <div class="board-stats">
+                <span class="stat"><b>${members.length}</b> 人</span>
+                <span class="stat"><b>${tasks.length}</b> 份子任务</span>
+                <span class="stat"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认</span>
+                ${published ? `<span class="stat">版本 <b>${esc(project.promptVersion || 'v1')}</b></span>` : ''}
+                ${stats.failing ? statusPill('danger', `${stats.failing} 份提交有缺口`) : ''}
+              </div>
+            </div>
+            <aside class="note">
+              <div class="n-head">${icon('lanes', 12)}管家</div>
+              <p>${published
+                ? '分工锁定后，要开下一轮请组长到「小组」页点「开始新一轮」。现在可以复制每人的提示词开工。'
+                : `还差 ${missing} 人确认。确认只代表“我看过并同意这份分工”，不代表已经做完。`}</p>
+              ${reminder?.label ? `<div class="tiny muted mono">距离截止 ${esc(reminder.label)}</div>` : ''}
+            </aside>
           </div>
+
+          <details class="brief">
+            <summary>${icon('doc', 13)}<span class="brief-title">原始作业要求</span><span class="chev">${esc(project.brief.length)} 字 · 展开</span></summary>
+            <div class="brief-body"><pre>${esc(project.brief)}</pre></div>
+          </details>
         </div>
-        <aside class="note">
-          <div class="n-head">${icon('lanes', 12)}管家</div>
-          <p>${published
-            ? '分工锁定后，要开下一轮请组长到「小组」页点「开始新一轮」。现在可以复制每人的提示词开工。'
-            : `还差 ${missing} 人确认。确认只代表“我看过并同意这份分工”，不代表已经做完。`}</p>
-          ${reminder?.label ? `<div class="tiny faint">距离截止 ${esc(reminder.label)}</div>` : ''}
-        </aside>
+
+        <div class="board-summary-foot">
+          <div class="row wrap" style="gap:10px">
+            ${summaryPill}
+            <span class="small muted">${published ? '成员可复制每份任务的提示词开工' : '全员确认后可发布并锁定'}</span>
+          </div>
+          ${published
+            ? `<button class="btn action sm" data-action="all-prompts">${icon('copy', 12)}全部提示词</button>`
+            : me.isLeader
+              ? `<button class="btn primary sm" data-action="publish" ${snap.canPublish ? '' : 'disabled'} title="${snap.canPublish ? '' : '全员确认后才能发布'}">★ 发布分工</button>`
+              : '<span class="small muted">全员确认后由组长发布</span>'}
+        </div>
       </div>
 
       ${onboard}
-
-      <details class="brief">
-        <summary>${icon('doc', 13)}<span class="brief-title">原始要求</span><span class="chev">${esc(project.brief.length)} 字 · 展开</span></summary>
-        <div class="brief-body"><pre>${esc(project.brief)}</pre></div>
-      </details>
 
       <div class="section-head">
         <h2>子任务</h2>
@@ -131,12 +174,13 @@ export function boardView(snap) {
             <button type="button" class="${store.taskSort === 'order' ? 'on' : ''}" data-sort="order">按顺序</button>
             <button type="button" class="${store.taskSort === 'owner' ? 'on' : ''}" data-sort="owner">按成员</button>
           </div>
-          ${published ? `<button class="btn sm" data-action="all-prompts">${icon('copy', 12)}全部提示词</button>` : ''}
+          ${me.isLeader && !published ? `<button class="btn sm" type="button" data-go="team">★ 按人数重新拆分</button>` : ''}
+          ${published ? `<button class="btn action sm" data-action="all-prompts">${icon('copy', 12)}全部提示词</button>` : ''}
         </div>
       </div>
 
       <div class="tasks">
-        ${sorted.map(t => taskView(snap, t, { published })).join('') || '<div class="empty">还没有子任务。组长可以在「小组」页补成员后重新拆分。</div>'}
+        ${sorted.map(t => taskView(snap, t, { published })).join('') || '<div class="lk-block empty">还没有子任务。组长可以在「小组」页补成员后重新拆分。</div>'}
       </div>
 
       ${approvalView(snap)}
@@ -146,48 +190,57 @@ export function boardView(snap) {
 function taskView(snap, task, { published }) {
   const owner = taskOwner(snap, task);
   const open = store.expanded.has(task.id);
-  const isMine = !!task.ownerId && task.ownerId === snap.me.id;
+  const unclaimed = !task.ownerId;
+  const isMine = !unclaimed && task.ownerId === snap.me.id;
   const planning = snap.project.status === 'planning';
   const deps = (task.dependencyIds || [])
     .map(id => memberOf(snap, id)?.name)
     .filter(Boolean);
   const ownerName = owner?.name || '未认领';
+  const stateCls = published ? 'locked' : unclaimed ? 'unclaimed' : isMine ? 'mine' : '';
+  const ownerBadge = unclaimed
+    ? statusPill('draft', '未认领')
+    : isMine
+      ? statusPill('mine', `${ownerName}（我）`)
+      : statusPill('other', ownerName);
   return `
-    <article class="task ${open ? 'open' : ''}" data-task="${esc(task.id)}">
+    <article class="task ${open ? 'open' : ''} ${stateCls}" data-task="${esc(task.id)}">
       <div class="task-head">
-        <div class="task-index">${String(task.order + 1).padStart(2, '0')}</div>
-        <div class="task-main">
+        <div class="task-head-left">
+          <span class="task-index">${String(task.order + 1).padStart(2, '0')}</span>
           <div class="task-title">
             ${esc(task.title)}
-            ${isMine ? '<span class="mine">我</span>' : ''}
-          </div>
-          <p class="task-goal">${esc(task.goal || '还没有写目标')}</p>
-          ${task.drift ? `<div class="task-flag">${icon('alert', 11)}这份用了旧版做法，发布前需要先对齐</div>` : ''}
-          <div class="task-meta">
-            ${(task.files || []).slice(0, 4).map(f => `<span class="chip">${esc(f)}</span>`).join('')}
-            ${(task.files || []).length > 4 ? `<span class="chip">+${task.files.length - 4}</span>` : ''}
-            ${deps.length ? `<span class="chip">依赖 ${esc(deps.join('、'))}</span>` : ''}
+            ${published ? '<span class="task-lock">🔒 已锁定</span>' : ''}
           </div>
         </div>
         <div class="task-owner">
-          <span class="avatar" aria-hidden="true">${esc(ownerName.slice(0, 1))}</span>
-          <span class="who"><b>${esc(ownerName)}</b><span>${esc(owner?.role || '')}</span></span>
+          ${owner?.role ? `<span class="role-hint">${esc(owner.role)}</span>` : ''}
+          ${ownerBadge}
         </div>
       </div>
-      <div class="task-body">
-        <div class="grid">
-          <div>
-            <h4>验收</h4>
-            <ul>${(task.acceptance || []).map(a => `<li>${icon('check', 12)}<span>${esc(a)}</span></li>`).join('') || '<li class="faint">还没写验收项</li>'}</ul>
-          </div>
-          <div>
-            <h4>文件边界</h4>
-            <div class="files">${(task.files || []).map(f => `<span class="chip">${esc(f)}</span>`).join('') || '<span class="faint small">还没写文件范围</span>'}</div>
-            ${published ? `<h4 style="margin-top:14px">提示词版本</h4><div class="small muted">${esc(snap.project.promptVersion || 'v1')} · 发布后锁定</div>` : ''}
-          </div>
+      <div class="task-content">
+        <p class="task-goal">${esc(task.goal || '还没有写目标')}</p>
+        ${task.drift ? `<div class="task-flag">${icon('alert', 12)}${esc(task.drift)}</div>` : ''}
+        <div class="task-meta">
+          ${(task.files || []).slice(0, 4).map(f => `<span class="chip">${esc(f)}</span>`).join('')}
+          ${(task.files || []).length > 4 ? `<span class="chip">+${task.files.length - 4}</span>` : ''}
+          ${deps.length ? `<span class="chip">依赖 ${esc(deps.join('、'))}</span>` : ''}
         </div>
-        <div class="actions">
-          ${taskActionButtons(snap, task, { published, isMine, planning })}
+        <div class="task-body">
+          <div class="grid">
+            <div>
+              <h4>验收</h4>
+              <ul>${(task.acceptance || []).map(a => `<li>${icon('check', 12)}<span>${esc(a)}</span></li>`).join('') || '<li class="faint">还没写验收项</li>'}</ul>
+            </div>
+            <div>
+              <h4>文件边界</h4>
+              <div class="files">${(task.files || []).map(f => `<span class="chip">${esc(f)}</span>`).join('') || '<span class="faint small">还没写文件范围</span>'}</div>
+              ${published ? `<h4 style="margin-top:14px">提示词版本</h4><div class="small muted mono">${esc(snap.project.promptVersion || 'v1')} · 发布后锁定</div>` : ''}
+            </div>
+          </div>
+          <div class="actions">
+            ${taskActionButtons(snap, task, { published, isMine, planning })}
+          </div>
         </div>
       </div>
     </article>`;
@@ -196,26 +249,33 @@ function taskView(snap, task, { published }) {
 function taskActionButtons(snap, task, { published, isMine, planning }) {
   if (published) {
     return `
-      <button class="btn sm" data-action="copy-prompt" data-task-id="${esc(task.id)}">${icon('copy', 12)}复制提示词</button>
-      ${snap.project.repo
-        ? `<a class="btn sm" href="https://github.com/${esc(snap.project.repo)}" target="_blank" rel="noreferrer noopener">${icon('github', 12)}打开仓库</a>`
-        : ''}`;
+      <div class="actions-left">
+        <button class="btn action sm" data-action="copy-prompt" data-task-id="${esc(task.id)}">${icon('copy', 12)}复制提示词</button>
+        ${snap.project.repo
+          ? `<a class="btn sm" href="https://github.com/${esc(snap.project.repo)}" target="_blank" rel="noreferrer noopener">${icon('github', 12)}打开仓库</a>`
+          : ''}
+      </div>`;
   }
-  const buttons = [];
+  const memberButtons = [];
   if (!task.ownerId && planning) {
-    buttons.push(`<button class="btn sm" data-action="claim-task" data-task-id="${esc(task.id)}">我来认领</button>`);
+    memberButtons.push(`<button class="btn action sm" data-action="claim-task" data-task-id="${esc(task.id)}">我来认领</button>`);
   } else if (isMine) {
-    if (snap.me.isLeader) {
-      buttons.push(`<button class="btn sm" data-action="edit-task" data-task-id="${esc(task.id)}">编辑这份</button>`);
-    }
-    if (planning) buttons.push(`<button class="btn sm" data-action="release-task" data-task-id="${esc(task.id)}">放开这份</button>`);
+    if (planning) memberButtons.push(`<button class="btn sm" data-action="release-task" data-task-id="${esc(task.id)}">放开这份</button>`);
   } else {
-    buttons.push(`<button class="btn sm" data-action="edit-task" data-task-id="${esc(task.id)}">查看这份</button>`);
+    memberButtons.push(`<button class="btn sm" data-action="edit-task" data-task-id="${esc(task.id)}">查看这份</button>`);
   }
-  if (snap.me.isLeader && tasksCount(snap) > 1) {
-    buttons.push(`<button class="btn sm danger" data-action="delete-task" data-task-id="${esc(task.id)}">删除</button>`);
+
+  const leaderControls = [];
+  if (snap.me.isLeader) {
+    leaderControls.push(`<button class="btn ghost sm" style="color:var(--action)" data-action="edit-task" data-task-id="${esc(task.id)}">编辑这份</button>`);
+    if (tasksCount(snap) > 1) {
+      leaderControls.push(`<button class="btn danger sm" data-action="delete-task" data-task-id="${esc(task.id)}">删除</button>`);
+    }
   }
-  return buttons.join('');
+
+  return `
+    <div class="actions-left">${memberButtons.join('')}</div>
+    ${leaderControls.length ? `<div class="leader-strip"><b>★ 组长</b>${leaderControls.join('')}</div>` : ''}`;
 }
 
 const tasksCount = snap => snap.tasks.length;
@@ -225,9 +285,9 @@ function approvalView(snap) {
   const published = snap.project.status === 'published';
   if (published) {
     return `<div class="approval">
-      <span class="state">分工已发布 <b>${esc(snap.project.promptVersion || 'v1')}</b>，任务锁定</span>
+      ${statusPill('ok', `分工已发布 ${snap.project.promptVersion || 'v1'} · 任务锁定`)}
       <div class="cta">
-        <button class="btn sm" data-action="go-submissions">${icon('commit', 12)}看提交检查</button>
+        <button class="btn action sm" data-action="go-submissions">${icon('commit', 12)}看提交检查</button>
       </div>
     </div>`;
   }
@@ -236,15 +296,18 @@ function approvalView(snap) {
   return `<div class="approval">
     <span class="state"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认${stats.approvals.ready ? '，可以发布' : ''}</span>
     <div class="seals">
-      ${snap.members.map(m => `<button class="seal ${signedSet.has(m.id) ? 'ok' : ''}" type="button" data-approve="${esc(m.id)}" ${m.id !== me.id ? 'disabled title="只能确认自己"' : ''}>
-        ${signedSet.has(m.id) ? icon('check', 11) : ''}${esc(m.name)}
-      </button>`).join('')}
+      ${snap.members.map(m => {
+        const ok = signedSet.has(m.id);
+        return `<button class="seal ${ok ? 'ok' : ''}" type="button" data-approve="${esc(m.id)}" ${m.id !== me.id ? 'disabled title="只能确认自己"' : ''}>
+          <span>${ok ? '✓' : '◷'}</span>${esc(m.name)}
+        </button>`;
+      }).join('')}
     </div>
     <div class="cta">
       <button class="btn sm" data-action="toggle-my-sign">${mySigned ? '撤回我的确认' : '我确认这份分工'}</button>
       ${me.isLeader
-        ? `<button class="btn primary sm" data-action="publish" ${canPublish ? '' : 'disabled'} title="${canPublish ? '' : '全员确认后才能发布'}">${icon('arrow', 12)}发布分工</button>`
-        : `<span class="tiny faint">等组长发布</span>`}
+        ? `<button class="btn primary sm" data-action="publish" ${canPublish ? '' : 'disabled'} title="${canPublish ? '' : '全员确认后才能发布'}">★ 发布分工</button>`
+        : `<span class="small muted">等组长发布</span>`}
     </div>
   </div>`;
 }
@@ -256,7 +319,6 @@ export function teamView(snap) {
   const { members, me, group, project, stats } = snap;
   const published = project.status === 'published';
   const rounds = Array.isArray(snap.rounds) ? snap.rounds : (roundsCacheGroupId === store.groupId ? roundsCache : []);
-  const lead = members.find(m => m.userId === group.leaderId);
   return `
     <section>
       <div class="page-head">
@@ -265,64 +327,94 @@ export function teamView(snap) {
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>邀请成员</h2><span class="tiny faint">把邀请码发给他们，注册时选择“加入小组”</span></div>
-        <div class="invite">
-          <code id="invite-code">${esc(group.inviteCode)}</code>
-          <button class="btn" type="button" data-action="copy-invite">${icon('copy', 12)}复制</button>
+        <div class="panel-head">
+          <h2>邀请成员</h2>
+          <span class="tiny muted">把邀请码发给他们，注册时选择“加入小组”</span>
         </div>
-        <div class="hr"></div>
-        <div class="panel-head"><h2>成员</h2><span class="tiny faint">${members.length} 人 · 计划 ${project.planSize || members.length} 人</span></div>
+        <div class="panel-body">
+          <div class="invite">
+            <code id="invite-code">${esc(group.inviteCode)}</code>
+            <button class="btn" type="button" data-action="copy-invite">${icon('copy', 12)}复制邀请码</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>成员</h2>
+          <span class="tiny muted mono">${members.length} 人 · 计划 ${project.planSize || members.length} 人</span>
+        </div>
         <div class="member-list">
-          ${members.map(m => `
-            <div class="member">
-              <span class="avatar" aria-hidden="true">${esc(m.name.slice(0, 1))}</span>
-              <div class="m-main">
-                <b>${esc(m.name)}${m.userId === group.leaderId ? ' <span class="tag">组长</span>' : ''}${m.id === me.id ? ' <span class="tag">我</span>' : ''}${m.placeholder ? ' <span class="tag">未注册</span>' : ''}${m.pending ? ' <span class="tag">待注册</span>' : ''}</b>
-                <span>${esc(m.role)}${m.userId && !m.pending ? '' : ' · 还没有账号'}</span>
-              </div>
-              <div class="m-side">
-                ${(m.placeholder || m.pending) ? '不计入确认' : (stats.approvals.signed.includes(m.id) ? '已确认' : '待确认')}
-                ${me.isLeader && m.id !== me.id && project.status !== 'published'
-                  ? `<button class="btn ghost sm" type="button" data-action="remove-member" data-member-id="${esc(m.id)}" title="移除成员">移除</button>`
-                  : ''}
-              </div>
-            </div>`).join('')}
+          ${members.map(m => {
+            const isLeaderMember = m.userId === group.leaderId;
+            const confirmed = stats.approvals.signed.includes(m.id);
+            const statePill = (m.placeholder || m.pending)
+              ? statusPill('draft', '不计入确认')
+              : confirmed
+                ? statusPill('ok', '已确认')
+                : statusPill('warn', '待确认');
+            return `
+              <div class="member">
+                <span class="avatar ${isLeaderMember ? 'leader' : ''}" aria-hidden="true">${esc(m.name.slice(0, 1))}</span>
+                <div class="m-main">
+                  <b>${esc(m.name)}${isLeaderMember ? roleBadge(true) : ''}${m.id === me.id ? '<span class="status-pill mine">● 我</span>' : ''}${m.placeholder ? '<span class="tag">未注册</span>' : ''}${m.pending ? '<span class="tag">待注册</span>' : ''}</b>
+                  <span class="m-sub">${esc(m.role)}${m.userId && !m.pending ? '' : ' · 还没有账号'}</span>
+                </div>
+                <div class="m-side">
+                  ${statePill}
+                  ${me.isLeader && m.id !== me.id && project.status !== 'published'
+                    ? `<button class="btn danger sm" type="button" data-action="remove-member" data-member-id="${esc(m.id)}" title="移除成员">移除</button>`
+                    : ''}
+                </div>
+              </div>`;
+          }).join('')}
         </div>
         ${me.isLeader && project.status !== 'published' ? `
           <form class="add-member" data-form="add-member">
             <div class="field" style="margin:0"><label>名字</label><input class="input" name="name" required maxlength="24" /></div>
             <div class="field" style="margin:0"><label>分工</label><input class="input" name="role" placeholder="例：前端" maxlength="24" /></div>
             <div class="field" style="margin:0"><label>邮箱 <span class="hint">选填，用于绑定账号</span></label><input class="input" name="email" type="email" /></div>
-            <button class="btn" type="submit">${icon('plus', 12)}添加</button>
+            <button class="btn action" type="submit">${icon('plus', 12)}添加成员</button>
           </form>` : ''}
       </div>
 
-      <div class="panel">
+      <div class="panel leader-panel">
         <div class="panel-head">
-          <h2>拆分</h2>
-          <span class="tiny faint">按当前人数重新拆一次；会清空已有的确认</span>
+          <h2>拆分与轮次</h2>
+          ${roleBadge(true)}
+          <span class="tiny muted">按当前人数重新拆一次；会清空已有的确认</span>
           <div class="right">
             ${published && me.isLeader ? `<button class="btn sm primary" type="button" data-action="start-round">${icon('refresh', 12)}开始新一轮</button>` : ''}
             <button class="btn sm" type="button" data-action="resplit" ${project.status !== 'planning' ? 'disabled' : ''}>${icon('lanes', 12)}按 ${members.length} 人重新拆分</button>
           </div>
         </div>
-        ${!published ? '<p class="small muted" style="line-height:1.75">发布之后才能开始下一轮。</p>' : ''}
-        <p class="small muted" style="line-height:1.75">拆分依据是作业要求里的能力域：界面、接口、管家、提交检查、合并文档。每份任务都会带上文件边界和验收清单，拆完后还没有负责人，由组员在分工板认领。发布后会生成对应的成员提示词。</p>
+        <div class="panel-body">
+          ${!published ? '<p class="small muted" style="line-height:1.7;margin-bottom:6px">发布之后才能开始下一轮。</p>' : ''}
+          <p class="small muted" style="line-height:1.7">拆分依据是作业要求里的能力域：界面、接口、管家、提交检查、合并文档。每份任务都会带上文件边界和验收清单，拆完后还没有负责人，由组员在分工板认领。发布后会生成对应的成员提示词。</p>
+        </div>
+      </div>
+
+      <div class="panel${me.isLeader ? ' leader-panel' : ''}">
+        <div class="panel-head">
+          <h2>项目设置</h2>
+          ${me.isLeader ? roleBadge(true) : '<span class="tiny muted">只有组长可以修改</span>'}
+        </div>
+        <div class="panel-body">
+          <form data-form="project">
+            <div class="field"><label>项目名称</label><input class="input" name="name" value="${esc(project.name)}" ${me.isLeader ? '' : 'disabled'} /></div>
+            <div class="field"><label>公开仓库 <span class="hint">${published ? '已发布，换仓库请开始新一轮' : 'owner/repo，用于提交检查'}</span></label><input class="input mono" name="repo" value="${esc(project.repo)}" placeholder="owner/repo" ${me.isLeader && !published ? '' : 'disabled'} /></div>
+            <div class="field"><label>截止时间</label><input class="input mono" name="deadline" type="datetime-local" value="${esc(toLocal(project.deadline))}" ${me.isLeader ? '' : 'disabled'} /></div>
+            ${me.isLeader ? '<button class="btn primary" type="submit">★ 保存设置</button>' : ''}
+          </form>
+        </div>
       </div>
 
       <div class="panel">
-        <div class="panel-head"><h2>项目设置</h2>${me.isLeader ? '' : '<span class="tiny faint">只有组长可以修改</span>'}</div>
-        <form data-form="project">
-          <div class="field"><label>项目名称</label><input class="input" name="name" value="${esc(project.name)}" ${me.isLeader ? '' : 'disabled'} /></div>
-          <div class="field"><label>公开仓库 <span class="hint">${published ? '已发布，换仓库请开始新一轮' : 'owner/repo，用于提交检查'}</span></label><input class="input mono" name="repo" value="${esc(project.repo)}" placeholder="owner/repo" ${me.isLeader && !published ? '' : 'disabled'} /></div>
-          <div class="field"><label>截止时间</label><input class="input" name="deadline" type="datetime-local" value="${esc(toLocal(project.deadline))}" ${me.isLeader ? '' : 'disabled'} /></div>
-          ${me.isLeader ? '<button class="btn primary" type="submit">保存设置</button>' : ''}
-        </form>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head"><h2>既往轮次</h2><span class="tiny faint">已归档的轮次，只读</span></div>
-        ${rounds.length ? rounds.map(roundRow).join('') : '<p class="small muted">还没有归档的轮次。</p>'}
+        <div class="panel-head">
+          <h2>既往轮次</h2>
+          <span class="tiny muted">已归档的轮次，只读</span>
+        </div>
+        ${rounds.length ? rounds.map(roundRow).join('') : '<p class="empty">还没有归档的轮次。</p>'}
       </div>
     </section>`;
 }
@@ -374,51 +466,73 @@ export function submissionsView(snap) {
       <div class="page-head">
         <h1>提交检查</h1>
         <p>成员把分支推到组长的公开仓库，这里读取提交并核对约定文件与验收项。只报缺口，不改内容。</p>
-        <div class="repo-bar">
-          ${icon('github', 14)}
-          <input class="input" id="repo-input" value="${esc(store.repo || project.repo || '')}" placeholder="owner/repo" ${me.isLeader && !published ? '' : 'disabled'} />
-          ${me.isLeader && !published ? '<button class="btn sm" type="button" data-action="save-repo">保存仓库</button>' : ''}
-          <button class="btn sm" type="button" data-action="load-repo">${icon('refresh', 12)}校验</button>
-          ${published ? '<span class="tiny faint">已发布，换仓库请开始新一轮</span>' : ''}
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <h2>公开 GitHub 仓库</h2>
+          <span class="tiny muted">只读核对缺口</span>
         </div>
-        <div id="repo-status" class="small faint"></div>
+        <div class="panel-body">
+          <div class="repo-bar">
+            ${icon('github', 14)}
+            <input class="input" id="repo-input" value="${esc(store.repo || project.repo || '')}" placeholder="owner/repo" ${me.isLeader && !published ? '' : 'disabled'} />
+            ${me.isLeader && !published ? '<button class="btn action sm" type="button" data-action="save-repo">保存仓库</button>' : ''}
+            <button class="btn sm" type="button" data-action="load-repo">${icon('refresh', 12)}校验</button>
+            ${published ? '<span class="tiny muted">已发布，换仓库请开始新一轮</span>' : ''}
+          </div>
+          <div id="repo-status" class="small muted" style="margin-top:8px"></div>
+        </div>
       </div>
 
       ${published ? `
         <div class="panel">
-          <div class="panel-head"><h2>提交我的任务</h2><span class="tiny faint">读取仓库里的分支，不必输入提交号</span></div>
-          <form class="submit-form" data-form="submit">
-            <div class="field" style="margin:0">
-              <label>任务</label>
-              <select class="select" name="taskId">
-                ${myTasks.map(t => `<option value="${esc(t.id)}">${t.order + 1}. ${esc(t.title)}</option>`).join('') || '<option value="">没有分到任务</option>'}
-              </select>
-            </div>
-            <div class="field" style="margin:0">
-              <label>分支名 <span class="hint">留空则读默认分支</span></label>
-              <input class="input mono" name="branch" placeholder="feat/my-part" />
-            </div>
-            <button class="btn primary" type="submit" ${myTasks.length ? '' : 'disabled'}>${icon('commit', 12)}检查这次提交</button>
-          </form>
-        </div>` : `<div class="onboard"><div class="ob-body"><b>分工还没发布</b><p class="small muted">发布后成员才能提交。先回到分工板确认并发布。</p></div><button class="btn sm" data-go="board">去分工板</button></div>`}
+          <div class="panel-head"><h2>提交我的任务</h2><span class="tiny muted">读取仓库里的分支，不必输入提交号</span></div>
+          <div class="panel-body">
+            <form class="submit-form" data-form="submit">
+              <div class="field" style="margin:0">
+                <label>任务</label>
+                <select class="select" name="taskId">
+                  ${myTasks.map(t => `<option value="${esc(t.id)}">${t.order + 1}. ${esc(t.title)}</option>`).join('') || '<option value="">没有分到任务</option>'}
+                </select>
+              </div>
+              <div class="field" style="margin:0">
+                <label>分支名 <span class="hint">留空则读默认分支</span></label>
+                <input class="input mono" name="branch" placeholder="feat/my-part" />
+              </div>
+              <button class="btn action" type="submit" ${myTasks.length ? '' : 'disabled'}>${icon('commit', 12)}检查这次提交</button>
+            </form>
+          </div>
+        </div>` : `<div class="onboard" style="background:var(--warn-bg);border-color:var(--warn-bd);border-left-color:var(--warn)"><div class="ob-body"><b>◷ 分工还没发布</b><p class="small" style="color:var(--warn)">发布后成员才能提交。先回到分工板确认并发布。</p></div><button class="btn action sm" data-go="board">去分工板 →</button></div>`}
 
-      <div class="section-head"><h2>最近的提交</h2><div class="right tiny faint">只保留每份任务的最新一次</div></div>
-      <div class="sub-list">
-        ${store.submissions.length ? store.submissions.map(s => submissionRow(snap, s)).join('') : '<div class="empty">还没有提交。发布分工后，让成员提交分支并在这里检查。</div>'}
+      <div class="panel">
+        <div class="panel-head">
+          <h2>最近的提交</h2>
+          <div class="right tiny muted">只保留每份任务的最新一次</div>
+        </div>
+        <div class="sub-list">
+          ${store.submissions.length ? store.submissions.map(s => submissionRow(snap, s)).join('') : '<div class="empty">还没有提交。发布分工后，让成员提交分支并在这里检查。</div>'}
+        </div>
       </div>
     </section>`;
 }
 
 function submissionRow(snap, s) {
-  const label = s.status === 'pass' ? '通过' : s.status === 'warn' ? '要补' : s.status === 'fail' ? '缺文件' : '待检查';
+  const pill = s.status === 'pass'
+    ? statusPill('ok', '通过')
+    : s.status === 'warn'
+      ? statusPill('warn', '要补')
+      : s.status === 'fail'
+        ? statusPill('danger', '缺少文件')
+        : statusPill('draft', '待检查');
   return `
-    <div class="sub-row">
+    <div class="sub-row ${esc(s.status)}">
       <div class="s-head">
         <b>${esc(s.taskTitle)}</b>
         <span class="who">${esc(s.memberName)} · ${esc(s.branch || '默认分支')}</span>
-        <span class="status ${esc(s.status)}">${label}</span>
+        ${pill}
         <span class="when">${esc(timeAgo(s.checkedAt || s.createdAt))}</span>
-        ${snap.me.isLeader ? `<button class="btn ghost sm" type="button" data-action="recheck" data-sub-id="${esc(s.id)}">重查</button>` : ''}
+        ${snap.me.isLeader ? `<button class="btn sm" type="button" data-action="recheck" data-sub-id="${esc(s.id)}">重查</button>` : ''}
       </div>
       <ul class="checks">
         ${(s.checks || []).map(c => `<li class="${esc(c.status)}">
@@ -497,32 +611,36 @@ export function chatView(snap) {
       </div>
       <div class="chat">
         <div class="chat-main">
-          <p class="tiny faint" id="chat-sync-status" role="status">正在连接消息同步…</p>
-          <div class="chat-history-controls" id="chat-history-controls">${historyControls(snap.messageHistory)}</div>
+          <div class="chat-top-bar">
+            <div class="chat-history-controls" id="chat-history-controls">${historyControls(snap.messageHistory)}</div>
+            <p class="tiny muted" id="chat-sync-status" role="status">正在连接消息同步…</p>
+          </div>
           <div class="chat-log" id="chat-log" role="log" aria-live="polite" aria-relevant="additions">
             ${messages.map(messageView).join('') || '<div class="empty">还没有消息。可以问管家：“谁还没确认？”</div>'}
           </div>
-          <form class="chat-compose" data-form="chat">
-            <textarea name="text" rows="2" maxlength="2000" data-chat-user="${esc(store.user.id)}" data-chat-group="${esc(snap.group.id)}" placeholder="说点什么，或 @管家 提问" aria-label="消息">${esc(local.draft)}</textarea>
-            <div class="chat-actions">
-              <button class="btn ghost sm" type="button" data-action="mention-agent">${icon('at', 12)}管家</button>
-              <button class="btn primary sm" type="submit">发送</button>
-            </div>
-          </form>
-          <p class="chat-draft-status tiny faint" id="chat-draft-status" role="status">${esc(chatSession.warning() || '草稿保存在当前浏览器，退出登录时清除。')}</p>
+          <div class="chat-compose-wrap">
+            <form class="chat-compose" data-form="chat">
+              <textarea name="text" rows="2" maxlength="2000" data-chat-user="${esc(store.user.id)}" data-chat-group="${esc(snap.group.id)}" placeholder="说点什么，或 @管家 提问" aria-label="消息">${esc(local.draft)}</textarea>
+              <div class="chat-actions">
+                <button class="btn ghost sm" type="button" data-action="mention-agent">${icon('at', 12)}管家</button>
+                <button class="btn action sm" type="submit">发送</button>
+              </div>
+            </form>
+            <p class="chat-draft-status tiny muted" id="chat-draft-status" role="status">${esc(chatSession.warning() || '草稿保存在当前浏览器，退出登录时清除。')}</p>
+          </div>
         </div>
         <aside class="chat-aside">
-          <div>
+          <div class="chat-aside-block">
             <h3>当前状态</h3>
             <div class="kv" id="chat-aside-kv">${chatAsideStatsHtml(snap)}</div>
           </div>
-          <div>
+          <div class="chat-aside-block">
             <h3>可以这样问</h3>
-            <div class="kv">
-              <div><button class="btn ghost sm" type="button" data-ask="谁还没确认？">谁还没确认？</button></div>
-              <div><button class="btn ghost sm" type="button" data-ask="查一下提交">查一下提交</button></div>
-              <div><button class="btn ghost sm" type="button" data-ask="离截止还有多久？">还有多久截止</button></div>
-              <div><button class="btn ghost sm" type="button" data-ask="每份任务谁负责？">谁负责哪份</button></div>
+            <div class="quick-list">
+              <button class="btn ghost sm" type="button" data-ask="谁还没确认？">@管家 谁还没确认？</button>
+              <button class="btn ghost sm" type="button" data-ask="查一下提交">@管家 查一下提交</button>
+              <button class="btn ghost sm" type="button" data-ask="离截止还有多久？">@管家 还有多久截止</button>
+              <button class="btn ghost sm" type="button" data-ask="每份任务谁负责？">@管家 谁负责哪份</button>
             </div>
           </div>
         </aside>
@@ -680,9 +798,9 @@ function messageView(m) {
   const mine = m.authorId === store.user?.id;
   return `
     <div class="msg ${m.agent ? 'agent' : ''} ${mine ? 'me' : ''}" data-message-id="${esc(m.id)}">
-      ${m.agent ? `<span class="avatar" aria-hidden="true">${icon('lanes', 12)}</span>` : `<span class="avatar" aria-hidden="true">${esc((m.authorName || '?').slice(0, 1))}</span>`}
+      ${m.agent ? '' : `<span class="avatar" aria-hidden="true">${esc((m.authorName || '?').slice(0, 1))}</span>`}
       <div class="bubble">
-        <div class="meta"><b>${esc(m.authorName)}</b>${m.agent ? '<span>· 管家</span>' : ''}<span>${esc(timeAgo(m.at))}</span></div>
+        <div class="meta">${m.agent ? '<span class="bot-tag">管家</span>' : ''}<b>${esc(m.authorName)}</b><span>${esc(timeAgo(m.at))}</span></div>
         <div class="body">${linkify(esc(m.text))}</div>
         ${mine ? deliveryView(m.delivery) : ''}
       </div>
@@ -941,6 +1059,37 @@ async function handleAction(action, e) {
               close();
               roundsCache = res.rounds || [];
               roundsCacheGroupId = gid;
+              if (res.snapshot) setSnap(res.snapshot);
+              else await refreshSnapshot();
+            }
+          }
+        ]
+      });
+      return;
+    }
+    case 'start-round': {
+      openModal({
+        title: '开始新一轮',
+        sub: '当前任务和提交会归档。成员和群聊还在。',
+        body: `
+          <div class="field"><label>新仓库 <span class="hint">owner/repo，可以先留空</span></label><input class="input mono" data-f="repo" placeholder="owner/repo" /></div>
+          <div class="field"><label>新作业要求 <span class="hint">至少 20 个字</span></label><textarea class="textarea" data-f="brief" rows="5"></textarea></div>
+          <div class="field"><label>新截止时间 <span class="hint">可以先不填</span></label><input class="input" data-f="deadline" type="datetime-local" /></div>`,
+        actions: [
+          { label: '取消', onClick: ({ close }) => close() },
+          {
+            label: '开始',
+            kind: 'primary',
+            onClick: async ({ dialog, close }) => {
+              const repo = dialog.querySelector('[data-f="repo"]')?.value.trim() || '';
+              const brief = dialog.querySelector('[data-f="brief"]')?.value.trim() || '';
+              const rawDeadline = dialog.querySelector('[data-f="deadline"]')?.value || '';
+              const payload = { repo, brief };
+              if (rawDeadline) payload.deadline = new Date(rawDeadline).toISOString();
+              const res = await run(() => api.startRound(gid, payload), { success: '新一轮已开始' });
+              if (!res) return;
+              close();
+              roundsCache = res.rounds || [];
               if (res.snapshot) setSnap(res.snapshot);
               else await refreshSnapshot();
             }

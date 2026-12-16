@@ -324,6 +324,22 @@ function hasLiveChatCompose(snap) {
     && ta.dataset?.chatGroup === String(snap.group.id);
 }
 
+function roleBadgeHtml(isLeader) {
+  return isLeader
+    ? '<span class="role-badge leader">★ 组长</span>'
+    : '<span class="role-badge member">○ 组员</span>';
+}
+
+function topStatusPillHtml(project, stats) {
+  if (project.status === 'published') {
+    return '<span class="status-pill ok"><span class="sym">✓</span><span>已发布</span></span>';
+  }
+  const signed = stats.approvals.signed.length;
+  const required = stats.approvals.required;
+  const ready = stats.approvals.ready;
+  return `<span class="status-pill ${ready ? 'ok' : 'warn'}"><span class="sym">${ready ? '✓' : '◷'}</span><span>确认 ${signed}/${required}</span></span>`;
+}
+
 function updateChatWorkspaceInPlace(snap) {
   const { group, project, me, stats, reminder } = snap;
   const level = reminder?.level || '';
@@ -332,7 +348,7 @@ function updateChatWorkspaceInPlace(snap) {
     const badge = app.querySelector?.(`[data-nav="${view}"] .count`);
     if (badge) badge.textContent = String(count);
   }
-  const railGroup = app.querySelector?.('.rail .names span');
+  const railGroup = app.querySelector?.('.rail-group-name');
   if (railGroup) railGroup.textContent = group.name;
   const railMeta = app.querySelector?.('.rail-meta');
   if (railMeta) {
@@ -340,13 +356,13 @@ function updateChatWorkspaceInPlace(snap) {
   }
   const topTitle = app.querySelector?.('.topbar .t-title');
   if (topTitle) {
-    topTitle.innerHTML = `<b>${esc(project.name || group.name)}</b><span>${me.isLeader ? '组长' : '组员'} · ${snap.members.length} 人 · ${snap.tasks.length} 份任务</span>`;
+    topTitle.innerHTML = `<b>${esc(project.name || group.name)}</b>${roleBadgeHtml(me.isLeader)}<span class="t-sub">${snap.members.length} 人 · ${snap.tasks.length} 份任务</span>`;
   }
   const topActions = app.querySelector?.('.topbar .top-actions');
   if (topActions) {
     topActions.innerHTML = `
       ${reminder?.label ? `<span class="deadline ${esc(level)}" title="截止时间">${icon('clock', 13)}<span>截止</span><b>${esc(reminder.label)}</b></span>` : ''}
-      ${project.status === 'published' ? '<span class="stat">已发布</span>' : `<span class="stat"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认</span>`}`;
+      ${topStatusPillHtml(project, stats)}`;
   }
   applyDeadlineNotice();
   const asideKv = document.getElementById('chat-aside-kv');
@@ -385,17 +401,17 @@ function renderAuth() {
     <div class="auth">
       <aside class="auth-side">
         <div class="brand">
-          <span class="mark">${icon('lanes', 18)}</span>
+          <span class="mark">${icon('lanes', 14)}</span>
           <span class="names"><b>TeamWork LaneKeeper</b><span>小组作业管家</span></span>
         </div>
         <div class="auth-copy">
-          <h1>一人一份分工，<br />合起来是一份作业。</h1>
+          <h1>一人一份分工，<span class="accent">合起来是一份作业。</span></h1>
           <p>把作业要求拆成每个人负责的子任务，全员确认后发布，每份任务带上文件边界与一段可粘贴给 AI 的提示词。</p>
           <ol class="auth-steps">
-            <li><b>01</b><span>注册，新建小组或凭邀请码加入。</span></li>
-            <li><b>02</b><span>按人数拆分，每人改自己那份。</span></li>
-            <li><b>03</b><span>全员确认，组长发布，生成提示词。</span></li>
-            <li><b>04</b><span>提交到公开仓库，检查缺口与截止。</span></li>
+            <li><b>01</b><strong>注册或加入小组</strong><span>注册，新建小组或凭 6 位邀请码加入。</span></li>
+            <li><b>02</b><strong>按人数拆分认领</strong><span>每人认领自己那份，看清文件边界与验收项。</span></li>
+            <li><b>03</b><strong>全员确认并发布</strong><span>确认齐备后由组长发布，生成每人的提示词。</span></li>
+            <li><b>04</b><strong>公开仓库只读检查</strong><span>提交到公开仓库后只报缺口，组内可 @管家 问进度。</span></li>
           </ol>
         </div>
         <div class="auth-foot">一个网页就够了 · 数据存在你自己的服务器上</div>
@@ -412,7 +428,7 @@ function renderAuth() {
             <div class="field"><label>邮箱</label><input class="input" name="email" type="email" autocomplete="username" required /></div>
             <div class="field"><label>密码</label><input class="input" name="password" type="password" autocomplete="current-password" required minlength="8" /></div>
             <div class="error-text" hidden></div>
-            <button class="btn primary auth-submit" type="submit">登录</button>
+            <button class="btn action auth-submit" type="submit">登录</button>
           </form>
           <form class="auth-form ${signup ? 'on' : ''}" data-auth-form="register">
             <div class="field"><label>名字</label><input class="input" name="name" required maxlength="24" autocomplete="name" /></div>
@@ -420,7 +436,7 @@ function renderAuth() {
             <div class="field"><label>分工 <span class="hint">选填</span></label><input class="input" name="role" maxlength="24" placeholder="例：前端 / UI" /></div>
             <div class="field"><label>密码 <span class="hint">至少 8 位</span></label><input class="input" name="password" type="password" autocomplete="new-password" required minlength="8" /></div>
             <div class="error-text" hidden></div>
-            <button class="btn primary auth-submit" type="submit">注册</button>
+            <button class="btn action auth-submit" type="submit">注册</button>
           </form>
           <p class="auth-legal">继续即表示你同意只在这个小组内使用彼此的数据。密码只保存哈希，不保存明文。</p>
         </div>
@@ -460,46 +476,68 @@ function renderAuth() {
 /* group picker */
 function renderGroups() {
   const groups = store.groups;
+  const groupStatePill = g => g.status === 'published'
+    ? '<span class="status-pill ok"><span class="sym">✓</span><span>已发布</span></span>'
+    : g.status === 'confirmed'
+      ? '<span class="status-pill warn"><span class="sym">◷</span><span>待发布</span></span>'
+      : '<span class="status-pill draft"><span class="sym">◌</span><span>草拟中</span></span>';
   app.innerHTML = `
-    <div class="picker">
-      <div class="brand" style="margin-bottom:34px">
-        <span class="mark">${icon('lanes', 18)}</span>
-        <span class="names"><b>TeamWork LaneKeeper</b><span>${esc(store.user.name)} · ${esc(store.user.email)}</span></span>
-        <span class="grow"></span>
-        <button class="btn ghost sm" type="button" data-logout>${icon('logout', 12)}退出</button>
-      </div>
-      <h1>选择小组</h1>
-      <p class="sub">你已经在这些小组里。也可以新建一个，或凭邀请码加入别的小组。</p>
-      ${groups.length ? `<div class="group-list">
-        ${groups.map(g => `
-          <button class="group-item" type="button" data-group="${esc(g.id)}">
-            <span class="avatar" aria-hidden="true">${esc(g.name.slice(0, 1))}</span>
-            <span class="gi-main"><b>${esc(g.name)}</b><span>${g.leader ? '组长' : '组员'}${g.role ? ' · ' + esc(g.role) : ''}</span></span>
-            <span class="gi-state">${g.status === 'published' ? '已发布' : g.status === 'confirmed' ? '待发布' : '草拟中'}</span>
-            ${icon('arrow', 14)}
-          </button>`).join('')}
-      </div>` : '<div class="empty" style="border-top:1px solid var(--hair);border-bottom:1px solid var(--hair);margin-bottom:24px">还没有小组。</div>'}
-
-      <div class="tabs" style="margin-top:8px">
-        <button type="button" class="${store.pickTab !== 'join' ? 'on' : ''}" data-pick-tab="create">新建小组</button>
-        <button type="button" class="${store.pickTab === 'join' ? 'on' : ''}" data-pick-tab="join">加入小组</button>
-      </div>
-      <form class="${store.pickTab === 'join' ? 'auth-form' : 'auth-form on'}" data-pick-form="create">
-        <div class="field"><label>小组名称</label><input class="input" name="name" required maxlength="40" placeholder="例：第 5 组 · 作业管家" /></div>
-        <div class="field"><label>作业要求 <span class="hint">粘贴原始要求，至少 20 字</span></label><textarea class="textarea" name="brief" rows="6" required placeholder="把老师给的作业要求整段粘贴进来…"></textarea></div>
-        <div class="row">
-          <div class="field grow"><label>截止时间</label><input class="input" type="datetime-local" name="deadline" /></div>
-          <div class="field" style="width:110px"><label>计划人数</label><input class="input" type="number" min="1" max="12" name="planSize" value="5" /></div>
+    <div class="picker-shell">
+      <header class="picker-top">
+        <div class="brand">
+          <span class="mark">${icon('lanes', 14)}</span>
+          <span class="names"><b>TeamWork LaneKeeper</b></span>
         </div>
-        <div class="field"><label>公开仓库 <span class="hint">选填，之后也能填</span></label><input class="input mono" name="repo" placeholder="owner/repo" /></div>
-        <div class="error-text" hidden></div>
-        <button class="btn primary wide" type="submit">创建小组</button>
-      </form>
-      <form class="${store.pickTab === 'join' ? 'auth-form on' : 'auth-form'}" data-pick-form="join">
-        <div class="field"><label>邀请码</label><input class="input mono" name="code" required maxlength="6" placeholder="6 位邀请码" style="letter-spacing:.2em;text-transform:uppercase" /></div>
-        <div class="error-text" hidden></div>
-        <button class="btn primary wide" type="submit">加入</button>
-      </form>
+        <div class="picker-user">
+          <b>${esc(store.user.name)}</b>
+          <span>${esc(store.user.email)}</span>
+          <button class="btn ghost sm" type="button" data-logout>${icon('logout', 12)}退出</button>
+        </div>
+      </header>
+      <div class="picker">
+        <h1>选择小组</h1>
+        <p class="sub">你已经在这些小组里。也可以新建一个，或凭邀请码加入别的小组。</p>
+        ${groups.length ? `<div class="group-list">
+          ${groups.map(g => `
+            <button class="group-item" type="button" data-group="${esc(g.id)}">
+              <span class="avatar ${g.leader ? 'leader' : ''}" aria-hidden="true">${esc(g.name.slice(0, 1))}</span>
+              <span class="gi-main">
+                <b>${esc(g.name)}</b>
+                ${roleBadgeHtml(g.leader)}
+                ${g.role ? `<span class="gi-role">${esc(g.role)}</span>` : ''}
+              </span>
+              <span class="gi-right">
+                ${groupStatePill(g)}
+                <span class="gi-enter">进入 ${icon('arrow', 14)}</span>
+              </span>
+            </button>`).join('')}
+        </div>` : '<div class="lk-block empty" style="margin-bottom:24px">还没有小组，可以在下方新建或加入。</div>'}
+
+        <div class="picker-card">
+          <div class="tabs">
+            <button type="button" class="${store.pickTab !== 'join' ? 'on' : ''}" data-pick-tab="create">新建小组</button>
+            <button type="button" class="${store.pickTab === 'join' ? 'on' : ''}" data-pick-tab="join">加入小组</button>
+          </div>
+          <div class="picker-card-body">
+            <form class="${store.pickTab === 'join' ? 'auth-form' : 'auth-form on'}" data-pick-form="create">
+              <div class="field"><label>小组名称</label><input class="input" name="name" required maxlength="40" placeholder="例：第 5 组 · 作业管家" /></div>
+              <div class="field"><label>作业要求 <span class="hint">粘贴原始要求，至少 20 字</span></label><textarea class="textarea" name="brief" rows="5" required placeholder="把老师给的作业要求整段粘贴进来…"></textarea></div>
+              <div class="row">
+                <div class="field grow"><label>截止时间</label><input class="input" type="datetime-local" name="deadline" /></div>
+                <div class="field" style="width:120px"><label>计划人数</label><input class="input mono" type="number" min="1" max="12" name="planSize" value="5" /></div>
+              </div>
+              <div class="field"><label>公开仓库 <span class="hint">选填，之后也能填</span></label><input class="input mono" name="repo" placeholder="owner/repo" /></div>
+              <div class="error-text" hidden></div>
+              <button class="btn action wide" type="submit">创建小组</button>
+            </form>
+            <form class="${store.pickTab === 'join' ? 'auth-form on' : 'auth-form'}" data-pick-form="join">
+              <div class="field"><label>邀请码</label><input class="input mono" name="code" required maxlength="6" placeholder="6 位邀请码" style="letter-spacing:.2em;text-transform:uppercase" /></div>
+              <div class="error-text" hidden></div>
+              <button class="btn action wide" type="submit">加入小组</button>
+            </form>
+          </div>
+        </div>
+      </div>
     </div>`;
 
   app.querySelectorAll('[data-group]').forEach(b => b.addEventListener('click', () => {
@@ -683,9 +721,12 @@ function renderWorkspace() {
   app.innerHTML = `
     <div class="app-shell">
       <aside class="rail">
-        <div class="brand">
-          <span class="mark">${icon('lanes', 18)}</span>
-          <span class="names"><b>LaneKeeper</b><span>${esc(group.name)}</span></span>
+        <div class="rail-head">
+          <div class="brand">
+            <span class="mark">${icon('lanes', 14)}</span>
+            <span class="names"><b>LaneKeeper</b></span>
+          </div>
+          <div class="rail-group-name">${esc(group.name)}</div>
         </div>
         <nav class="rail-nav" aria-label="主导航">
           <div class="label">工作台</div>
@@ -697,7 +738,7 @@ function renderWorkspace() {
         <div class="rail-foot">
           <div class="rail-meta">${project.status === 'published' ? `已发布 ${esc(project.promptVersion || '')}` : '草拟中'}<br />${esc(store.groups.find(g => g.id === group.id)?.role || me.role || '')}</div>
           <div class="rail-user">
-            <span class="avatar" aria-hidden="true">${esc(me.name.slice(0, 1))}</span>
+            <span class="avatar ${me.isLeader ? 'leader' : ''}" aria-hidden="true">${esc(me.name.slice(0, 1))}</span>
             <span class="who"><b>${esc(me.name)}${me.isLeader ? ' · 组长' : ''}</b><span>${esc(store.user?.email || '')}</span></span>
           </div>
           <div class="rail-actions">
@@ -711,11 +752,12 @@ function renderWorkspace() {
         <header class="topbar">
           <div class="t-title">
             <b>${esc(project.name || group.name)}</b>
-            <span>${me.isLeader ? '组长' : '组员'} · ${snap.members.length} 人 · ${snap.tasks.length} 份任务</span>
+            ${roleBadgeHtml(me.isLeader)}
+            <span class="t-sub">${snap.members.length} 人 · ${snap.tasks.length} 份任务</span>
           </div>
           <div class="top-actions">
             ${reminder?.label ? `<span class="deadline ${esc(level)}" title="截止时间">${icon('clock', 13)}<span>截止</span><b>${esc(reminder.label)}</b></span>` : ''}
-            ${project.status === 'published' ? '<span class="stat">已发布</span>' : `<span class="stat"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认</span>`}
+            ${topStatusPillHtml(project, stats)}
           </div>
         </header>
         ${deadlineNoticeHtml()}

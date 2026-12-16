@@ -18,16 +18,6 @@ const chatDelivery = createChatDelivery({
 /* ── helpers ───────────────────────────────────────────────── */
 
 let roundsCache = [];
-
-export async function loadRounds(gid) {
-  try {
-    const data = await api.listRounds(gid);
-    const next = data?.rounds || [];
-    const same = JSON.stringify(next) === JSON.stringify(roundsCache);
-    roundsCache = next;
-    if (!same && store.view === 'team' && store.groupId === gid) rerender();
-  } catch { /* 既往轮次加载失败时仍显示当前小组 */ }
-}
 let roundsCacheGroupId = null;
 /** 已为哪个小组发起过「既往轮次」请求；同一小组只请求一次，切换小组后重新请求。 */
 let roundsRequestedFor = null;

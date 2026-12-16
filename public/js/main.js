@@ -165,21 +165,38 @@ function renderAuth() {
   app.innerHTML = `
     <div class="auth">
       <aside class="auth-side">
-        <div class="brand">
-          <span class="mark">${icon('lanes', 18)}</span>
-          <span class="names"><b>TeamWork LaneKeeper</b><span>小组作业管家</span></span>
+        <div class="auth-brandline">
+          <span class="auth-brandword">TEAMWORK</span>
+          <span class="auth-brandrule"></span>
+          <span class="auth-brandcode">LANEKEEPER / 01</span>
+        </div>
+        <div class="auth-art" aria-hidden="true">
+          <svg class="auth-scene" viewBox="0 0 760 900" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g class="auth-orbit auth-orbit-back">
+              <path d="M-80 684C116 474 260 452 392 552s244 90 470-112" />
+              <path d="M-92 728C112 526 253 507 388 602s254 89 478-116" />
+            </g>
+            <g class="auth-orbit auth-orbit-main">
+              <path d="M-58 654C82 514 226 426 372 478c132 47 206 204 446 22" />
+              <path d="M-42 698C102 558 240 472 380 522c139 50 210 202 456 12" />
+            </g>
+            <g class="auth-signal">
+              <path d="M64 84h130l24 24h116" /><path d="M492 116h104l26-26h74" />
+              <path d="M38 264h80l27-27h72" /><path d="M558 332h96l28 28h78" />
+            </g>
+            <g class="auth-points"><circle cx="194" cy="84" r="4"/><circle cx="492" cy="116" r="4"/><circle cx="558" cy="332" r="4"/><circle cx="380" cy="522" r="5"/></g>
+            <path class="auth-vertical" d="M380 0v428" />
+          </svg>
         </div>
         <div class="auth-copy">
-          <h1>一人一份分工，<br />合起来是一份作业。</h1>
-          <p>把作业要求拆成每个人负责的子任务，全员确认后发布，每份任务带上文件边界与一段可粘贴给 AI 的提示词。</p>
-          <ol class="auth-steps">
-            <li><b>01</b><span>注册，新建小组或凭邀请码加入。</span></li>
-            <li><b>02</b><span>按人数拆分，每人改自己那份。</span></li>
-            <li><b>03</b><span>全员确认，组长发布，生成提示词。</span></li>
-            <li><b>04</b><span>提交到公开仓库，检查缺口与截止。</span></li>
-          </ol>
+          <p class="auth-kicker">A CLEARER WAY TO WORK TOGETHER</p>
+          <h1>把分工理清，<br />让协作往前走。</h1>
+          <p class="auth-description">拆任务、对进度、收提交，<br />让每个人都知道下一步。</p>
         </div>
-        <div class="auth-foot">一个网页就够了 · 数据存在你自己的服务器上</div>
+        <div class="auth-meta" aria-hidden="true">
+          <span class="auth-meta-dot"></span>
+          <span>ONE TEAM · ONE FLOW</span>
+        </div>
       </aside>
       <main class="auth-main">
         <div class="auth-card">

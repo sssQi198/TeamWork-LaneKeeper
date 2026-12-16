@@ -134,15 +134,18 @@ function sendFile(req, res, file) {
   let stat;
   try { stat = fs.statSync(file); } catch { return false; }
   const etag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+  const cacheControl = (ext === '.html' || ext === '.js' || ext === '.css')
+    ? 'no-cache'
+    : 'public, max-age=3600';
   if (req.headers['if-none-match'] === etag) {
-    res.writeHead(304, { etag });
+    res.writeHead(304, { etag, 'cache-control': cacheControl });
     res.end();
     return true;
   }
   res.writeHead(200, {
     'content-type': type,
     'content-length': stat.size,
-    'cache-control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+    'cache-control': cacheControl,
     etag,
     ...STATIC_HEADERS
   });

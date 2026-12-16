@@ -72,6 +72,9 @@ window.addEventListener('storage', event => {
   } catch { /* Ignore unrelated/malformed storage events. */ }
 });
 
+/** 用户主动切换：点「切换小组」后置位，只活在这次页面进程里。 */
+let userAskedGroups = false;
+
 /* ── boot ──────────────────────────────────────────────────── */
 
 async function boot() {
@@ -86,6 +89,7 @@ async function boot() {
   }
   setRerender(render);
   window.addEventListener('hashchange', route);
+  document.addEventListener('visibilitychange', onVisibility);
   await route();
 }
 
@@ -100,8 +104,18 @@ async function route() {
     return render();
   }
   if (!r.groupId) {
-    // Returning users: jump to their last group when possible.
-    if (store.groups.length === 1) return (location.hash = `#/g/${store.groups[0].id}/board`);
+    // 用户主动切换：这次去 #/groups 是按钮点的，不要自动跳回唯一小组。
+    if (userAskedGroups) {
+      userAskedGroups = false;
+      store.route = 'groups';
+      render();
+      return;
+    }
+    // First arrival only. 切换小组 sets #/groups after route is already "workspace".
+    // Login still has route "auth", so a single group still opens directly.
+    if (store.groups.length === 1 && (store.route === 'loading' || store.route === 'auth')) {
+      return (location.hash = `#/g/${store.groups[0].id}/board`);
+    }
     store.route = 'groups';
     render();
     return;
@@ -146,6 +160,130 @@ async function loadRepo() {
   } catch { /* repo validation is optional */ }
 }
 
+/* ── workspace poll ────────────────────────────────────────── */
+
+const POLL_MS = 5000;
+let pollTimer = null;
+let pollFlight = null;
+const TEXT_SKIP = new Set(['hidden', 'button', 'submit', 'reset', 'checkbox', 'radio', 'file', 'image']);
+
+function stopPolling() {
+  if (!pollTimer) return;
+  clearInterval(pollTimer);
+  pollTimer = null;
+}
+
+function syncPolling() {
+  const on = !document.hidden && store.route === 'workspace' && !!store.groupId;
+  if (!on) {
+    stopPolling();
+    return;
+  }
+  if (!pollTimer) pollTimer = setInterval(() => { void pollOnce(); }, POLL_MS);
+}
+
+function onVisibility() {
+  if (document.hidden) {
+    stopPolling();
+    return;
+  }
+  syncPolling();
+  if (store.route === 'workspace' && store.groupId) void pollOnce({ fresh: true });
+}
+
+function pollOnce({ fresh = false } = {}) {
+  if (document.hidden || store.route !== 'workspace' || !store.groupId) {
+    stopPolling();
+    return Promise.resolve();
+  }
+  if (pollFlight && !fresh) return pollFlight;
+  const run = refreshSnapshot({
+    onlyIfChanged: true,
+    beforeApply() {
+      const focus = captureFocus();
+      const chat = captureChat();
+      const scrollX = window.scrollX;
+      const scrollY = window.scrollY;
+      return () => {
+        restoreFocus(focus);
+        restoreChat(chat);
+        if (window.scrollX !== scrollX || window.scrollY !== scrollY) window.scrollTo(scrollX, scrollY);
+      };
+    }
+  }).catch(err => {
+    if (err instanceof ApiError && err.status === 401) location.reload();
+    else console.warn(err);
+  }).finally(() => {
+    if (pollFlight === run) pollFlight = null;
+  });
+  pollFlight = run;
+  return run;
+}
+
+function isTextField(el) {
+  if (!el || !app.contains(el)) return false;
+  if (el.tagName === 'TEXTAREA') return true;
+  if (el.tagName !== 'INPUT') return false;
+  const type = (el.getAttribute('type') || 'text').toLowerCase();
+  return !TEXT_SKIP.has(type);
+}
+
+function fieldSelector(el) {
+  if (el.id) return `#${CSS.escape(el.id)}`;
+  const name = el.getAttribute('name');
+  const dataF = el.getAttribute('data-f');
+  const form = el.closest('form');
+  let scope = '';
+  if (form?.dataset.form) scope = `form[data-form="${CSS.escape(form.dataset.form)}"] `;
+  else if (form?.dataset.authForm) scope = `form[data-auth-form="${CSS.escape(form.dataset.authForm)}"] `;
+  else if (form?.dataset.pickForm) scope = `form[data-pick-form="${CSS.escape(form.dataset.pickForm)}"] `;
+  if (name) return `${scope}${el.tagName.toLowerCase()}[name="${CSS.escape(name)}"]`;
+  if (dataF) return `${scope}[data-f="${CSS.escape(dataF)}"]`;
+  return null;
+}
+
+function captureFocus() {
+  const el = document.activeElement;
+  if (!isTextField(el)) return null;
+  const selector = fieldSelector(el);
+  if (!selector) return null;
+  return {
+    selector,
+    value: el.value,
+    start: typeof el.selectionStart === 'number' ? el.selectionStart : null,
+    end: typeof el.selectionEnd === 'number' ? el.selectionEnd : null
+  };
+}
+
+function restoreFocus(saved) {
+  if (!saved) return;
+  const el = app.querySelector(saved.selector);
+  if (!isTextField(el)) return;
+  el.value = saved.value;
+  el.focus({ preventScroll: true });
+  if (saved.start != null && typeof el.setSelectionRange === 'function') {
+    try { el.setSelectionRange(saved.start, saved.end ?? saved.start); } catch { /* datetime-local 等不支持选区 */ }
+  }
+}
+
+function captureChat() {
+  const log = document.getElementById('chat-log');
+  if (!log) return null;
+  const gap = log.scrollHeight - log.scrollTop - log.clientHeight;
+  return { atBottom: gap <= 8, scrollTop: log.scrollTop };
+}
+
+function restoreChat(saved) {
+  if (!saved) return;
+  const apply = () => {
+    const log = document.getElementById('chat-log');
+    if (!log) return;
+    log.scrollTop = saved.atBottom ? log.scrollHeight : saved.scrollTop;
+  };
+  apply();
+  if (saved.atBottom) requestAnimationFrame(apply);
+}
+
 /* ── render ────────────────────────────────────────────────── */
 
 function render() {
@@ -153,9 +291,14 @@ function render() {
   syncChatLifecycle();
   if (store.route === 'auth') return renderAuth();
   if (store.route === 'groups') return renderGroups();
-  if (!store.snap) { app.innerHTML = '<div class="loading">读取小组…</div>'; return; }
+  if (!store.snap) {
+    app.innerHTML = '<div class="loading">读取小组…</div>';
+    syncPolling();
+    return;
+  }
   renderWorkspace();
   afterRender();
+  syncPolling();
 }
 
 
@@ -235,6 +378,7 @@ function renderAuth() {
       btn.disabled = false;
     }
   }));
+  syncPolling();
 }
 
 /* group picker */
@@ -327,6 +471,7 @@ function renderGroups() {
       errBox.hidden = false;
     }
   }));
+  syncPolling();
 }
 
 /* workspace shell */
@@ -397,7 +542,11 @@ function renderWorkspace() {
     store.expanded = new Set();
     loadView(a.dataset.nav);
   }));
-  app.querySelectorAll('[data-shell="switch"]').forEach(b => b.addEventListener('click', () => { location.hash = '#/groups'; }));
+  app.querySelectorAll('[data-shell="switch"]').forEach(b => b.addEventListener('click', () => {
+    userAskedGroups = true;
+    if (location.hash === '#/groups') route();
+    else location.hash = '#/groups';
+  }));
   app.querySelectorAll('[data-shell="logout"]').forEach(b => b.addEventListener('click', async () => {
     await api.logout().catch(() => {});
     clearSession();
@@ -413,7 +562,8 @@ function afterRender() {
   }
   const repoStatus = document.getElementById('repo-status');
   if (repoStatus && store.repoInfo) {
-    repoStatus.textContent = `已连接 ${store.repoInfo.owner}/${store.repoInfo.repo} · 默认分支 ${store.repoInfo.defaultBranch}`;
+    const info = store.repoInfo;
+    repoStatus.textContent = `已连接 ${info.owner}/${info.repo} · 默认分支 ${info.defaultBranch}${info.private ? ' · 私有仓库不可用' : ''}`;
   }
 }
 

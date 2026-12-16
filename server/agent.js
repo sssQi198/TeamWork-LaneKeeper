@@ -1,4 +1,5 @@
-﻿import { config, hasLlm } from './config.js';
+﻿import { config, hasLlm, resolveLlm } from './config.js';
+import { builtinMethodsPrompt } from './builtinSkills.js';
 import { approvalView } from './model.js';
 
 /**
@@ -28,7 +29,7 @@ export function buildContext(group, membership, db) {
       id: t.id,
       order: t.order,
       title: t.title,
-      owner: members.find(m => m.id === t.ownerId)?.name || '未分配',
+      owner: members.find(m => m.id === t.ownerId)?.name || '未认领',
       ownerId: t.ownerId,
       acceptance: t.acceptance || [],
       files: t.files || [],
@@ -130,22 +131,28 @@ function contextBlock(ctx) {
 }
 
 async function llmAnswer(text, ctx) {
+  const resolved = resolveLlm() || {};
+  const { baseUrl, model, apiKey } = resolved;
+  if (!baseUrl || !model || !apiKey) {
+    throw new Error('LLM baseUrl, model, or apiKey missing');
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), config.llm.timeoutMs);
   try {
-    const res = await fetch(`${config.llm.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+    const res = await fetch(`${baseUrl.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       signal: controller.signal,
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${config.llm.apiKey}`
+        authorization: `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: config.llm.model,
+        model,
         temperature: 0.2,
         max_tokens: 600,
         messages: [
           { role: 'system', content: SYSTEM },
+          { role: 'system', content: builtinMethodsPrompt() },
           { role: 'system', content: '项目数据：' + contextBlock(ctx) },
           { role: 'user', content: text }
         ]

@@ -73,7 +73,7 @@ export async function createGroup(req, res) {
       groupId: group.id,
       userId: 'agent',
       authorName: '管家',
-      text: `小组「${name}」建好了，${user.name} 是组长。把邀请码发给组员，或先在右侧把成员补到 ${planSize} 人，我再重新拆一次。`,
+      text: '任务已拆好，还没有负责人，请组员在分工板认领自己的那份。',
       createdAt: new Date().toISOString()
     }
   ]);
@@ -237,27 +237,22 @@ export async function resplit(req, res, groupId) {
 
   const tasks = db.tasks().filter(t => t.groupId !== group.id);
   split.tasks.forEach((t, i) => {
-    const member = members[i % members.length];
     tasks.push({
       id: newId('t'),
       groupId: group.id,
-      ownerId: member.id,
+      ownerId: t.ownerId ?? null,
       title: t.title,
       goal: t.goal,
       area: t.area,
       files: t.files,
       acceptance: t.acceptance,
-      dependencyIds: [],
+      dependencyIds: Array.isArray(t.dependencyIds) ? t.dependencyIds.filter(id => typeof id === 'string' && id.length > 0) : [],
       order: i,
       drift: null,
       updatedAt: new Date().toISOString()
     });
   });
-  // dependencies reference owner members rather than task ids for this product
   const draft = tasks.filter(t => t.groupId === group.id);
-  const shell = draft.find(t => t.area === 'shell');
-  const api = draft.find(t => t.area === 'api');
-  if (shell && api) shell.dependencyIds = [api.ownerId];
   await db.saveTasks(tasks);
 
   const approvals = db.approvals();
@@ -271,7 +266,7 @@ export async function resplit(req, res, groupId) {
 
   await db.saveMessages([
     ...db.messages(),
-    { id: newId('msg'), groupId: group.id, userId: 'agent', authorName: '管家', text: `按 ${members.length} 人重新拆成了 ${draft.length} 份。每个人先看一下自己的那份，确认后我再等全员。`, createdAt: new Date().toISOString() }
+    { id: newId('msg'), groupId: group.id, userId: 'agent', authorName: '管家', text: `按 ${members.length} 人重新拆成了 ${draft.length} 份。任务还没有负责人，请组员在分工板认领自己的那份。`, createdAt: new Date().toISOString() }
   ]);
 
   sendJson(res, 200, snapshot(user, group.id));

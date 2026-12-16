@@ -62,7 +62,7 @@ ${(task.acceptance || []).map(a => `- [ ] ${a}`).join('\n') || '- [ ] 按项目�
 export function mergeProtocol({ project, tasks, members }) {
   const rows = tasks.map(t => {
     const owner = members.find(m => m.id === t.ownerId);
-    return `${String(t.order + 1).padStart(2, '0')}. ${t.title} — ${owner ? owner.name : '未分配'} — ${(t.files || []).join('、') || '待定'}`;
+    return `${String(t.order + 1).padStart(2, '0')}. ${t.title} — ${owner ? owner.name : '未认领'} — ${(t.files || []).join('、') || '待定'}`;
   });
   return `# 合并说明 · ${project.name}
 

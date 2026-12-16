@@ -94,21 +94,29 @@ export function toast(message, kind = 'ok') {
 }
 
 export async function copy(text) {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast('已复制');
-    return true;
-  } catch {
+  // HTTP（非安全上下文）里 clipboard API 会失败。必须在这次点击的同步阶段完成
+  // execCommand，不能先 await 再回退，否则用户激活已经结束，复制会被浏览器拒绝。
+  if (!window.isSecureContext) {
     const ta = document.createElement('textarea');
     ta.value = text;
-    ta.style.cssText = 'position:fixed;opacity:0';
+    ta.style.cssText = 'position:fixed;top:0;left:-9999px';
     document.body.append(ta);
+    ta.focus();
     ta.select();
+    ta.setSelectionRange(0, ta.value.length);
     let ok = false;
     try { ok = document.execCommand('copy'); } catch {}
     ta.remove();
     toast(ok ? '已复制' : '复制失败，请手动选择', ok ? 'ok' : 'bad');
     return ok;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制');
+    return true;
+  } catch {
+    toast('复制失败，请手动选择', 'bad');
+    return false;
   }
 }
 
@@ -154,14 +162,20 @@ export function openModal({ title, sub = '', body, actions = [], onClose }) {
 
 export function confirmModal({ title, message, confirmLabel = '确定', danger = false }) {
   return new Promise(resolve => {
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
     openModal({
       title,
       body: `<p style="font-size:12.5px;line-height:1.75;color:var(--ink-2)">${esc(message)}</p>`,
       actions: [
-        { label: '取消', onClick: ({ close }) => { close(); resolve(false); } },
-        { label: confirmLabel, kind: danger ? 'danger' : 'primary', onClick: ({ close }) => { close(); resolve(true); } }
+        { label: '取消', onClick: ({ close }) => { finish(false); close(); } },
+        { label: confirmLabel, kind: danger ? 'danger' : 'primary', onClick: ({ close }) => { finish(true); close(); } }
       ],
-      onClose: () => resolve(false)
+      onClose: () => finish(false)
     });
   });
 }

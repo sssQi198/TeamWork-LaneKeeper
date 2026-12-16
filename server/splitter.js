@@ -1,10 +1,11 @@
 /**
- * Split a brief into one task per person.
+ * Split a brief into one task per slot.
  *
  * Deterministic and inspectable: the brief is scanned for work areas, every
- * task gets an owner, a file boundary and a written acceptance list, and the
- * split is stable for the same brief + member set. This is what makes the later
- * merge possible without people stepping on each other.
+ * task gets a file boundary and a written acceptance list, and ownerId stays
+ * empty until a member claims it. The split is stable for the same brief and
+ * slot count. This is what makes the later merge possible without people
+ * stepping on each other.
  */
 
 const AREAS = [
@@ -80,9 +81,7 @@ export function splitBrief({ brief, members, projectName = '小组作业', slots
   const requirements = collectRequirements(brief);
   const count = Math.max(1, Math.min(12, Number(slots) || members.length));
 
-  const ordered = members.slice().sort((a, b) => (a.leader ? -1 : b.leader ? 1 : 0));
-  // Put the interface work on the leader's first task: it is the piece every
-  // other member's work plugs into, so it belongs with whoever runs the group.
+  // Keep interface work first: other pieces plug into it.
   const shellIndex = areas.findIndex(a => a.key === 'shell');
   const orderedAreas = shellIndex > 0 ? [areas[shellIndex], ...areas.filter((_, i) => i !== shellIndex)] : areas;
 
@@ -90,7 +89,6 @@ export function splitBrief({ brief, members, projectName = '小组作业', slots
   for (let i = 0; i < count; i++) {
     const area = orderedAreas[i % orderedAreas.length];
     const round = Math.floor(i / orderedAreas.length);
-    const member = ordered[i % ordered.length];
     const extra = requirementsFor(area, requirements);
     const title = round === 0 ? area.title : `${area.title} · 补充 ${round}`;
     const goalParts = [area.goal];
@@ -99,7 +97,7 @@ export function splitBrief({ brief, members, projectName = '小组作业', slots
       title,
       area: area.key,
       goal: goalParts.join(' '),
-      ownerId: member.id,
+      ownerId: null,
       files: area.files.slice(),
       acceptance: area.acceptance.slice(),
       dependencyIds: [],
@@ -107,12 +105,6 @@ export function splitBrief({ brief, members, projectName = '小组作业', slots
       criteria: extra
     });
   }
-
-  const shell = tasks.find(t => t.area === 'shell');
-  const api = tasks.find(t => t.area === 'api');
-  const docs = tasks.find(t => t.area === 'docs');
-  if (shell && api) shell.dependencyIds.push(api.ownerId);
-  if (docs) for (const t of tasks) if (t !== docs) docs.dependencyIds.push(t.ownerId);
 
   return {
     projectName,

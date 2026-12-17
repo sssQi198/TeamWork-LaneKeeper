@@ -3,3 +3,13 @@
 data/
 *.log
 .DS_Store
+
+# Python / Harness
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+harness/data/
+harness/.env

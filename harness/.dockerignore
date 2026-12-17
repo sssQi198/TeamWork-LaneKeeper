@@ -1,0 +1,17 @@
+.git
+.venv
+venv
+.env
+.env.*
+data
+tests
+docs
+scripts
+deploy
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache
+*.egg-info
+.DS_Store
+PLAN.md

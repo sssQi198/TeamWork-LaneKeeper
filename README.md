@@ -83,8 +83,9 @@ TeamWork-LaneKeeper/
 │   ├── INTEGRATION.md         接 LLM / GitHub / 反向代理 / 备份
 │   └── TEAM.md                给组员的交接：谁改哪里、怎么合并
 ├── scripts/
-│   ├── test.mjs               端到端接口测试（31 项）
+│   ├── test.mjs               端到端接口测试
 │   └── demo-shot.mjs          造一份示例小组，用于截图（开发用）
+├── harness/                   Python / FastAPI 后端与任务助手服务（完整源码、部署与测试，详见 harness/README.md）
 └── data/                      运行后生成，保存所有数据
 ```
 
@@ -156,3 +157,20 @@ npm run test:chat
 - **换管家**：`server/agent.js` 里 `agentReply()`；已内置 OpenAI 兼容接口调用与规则兜底。
 - **提交检查**：`server/github.js` 的 `checkTask()` 决定检查项，改成你们的规则即可。
 - 详见 `docs/INTEGRATION.md` 与 `docs/TEAM.md`。
+
+---
+
+## 八、Harness 后端服务（`harness/`）
+
+仓库内同时包含课程项目开发的 Python / FastAPI 后端服务 [harness/](harness/README.md)（包含唯一负责人、依赖成环拒绝、按组数据隔离、项目助手技能、定时提醒、文件与 GitHub 监控、WebSocket 实时同步与完整 pytest 测试套件）。
+
+快速安装与测试（需要 Python 3.11+）：
+
+```bash
+cd harness
+python3 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/python -m pytest
+```
+
+详细配置、管理员初始化与接口文档见 [harness/README.md](harness/README.md) 与 [harness/docs/API.md](harness/docs/API.md)。

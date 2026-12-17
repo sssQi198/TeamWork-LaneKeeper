@@ -1,0 +1,10 @@
+"""Fixed sentences the group can see. They never include an exception or a secret."""
+
+NOT_CONFIGURED_TEXT = "助手还没有接上模型，暂时不能回答。"
+QUOTA_TEXT = "本组今天的助手用量已经达到上限，请明天再试。"
+FAILURE_TEXT = "助手这次没有完成回复，请稍后再试。"
+EMPTY_REPLY_TEXT = "我暂时没有形成回复。"
+REPORT_NOT_CONFIGURED_TEXT = "助手还没有接上模型，暂时不能生成报告。"
+REPORT_QUOTA_TEXT = "本组今天的助手用量已经达到上限，暂时不能生成报告。"
+REPORT_FAILURE_TEXT = "报告这次没有生成，请稍后再试。"
+WEEKLY_TOOL_TEXT = "周报由定时任务生成，这里只能写会议纪要或进度总结。"

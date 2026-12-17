@@ -1,0 +1,29 @@
+# Example unit. Install to /etc/systemd/system/harness.service.
+# Create the system user, the checkout at /opt/harness, and the data
+# directory before starting. Put secrets in /etc/harness/harness.env
+# (mode 0600). Do not repeat the variables already set below in that
+# file: systemd versions disagree on which one wins.
+
+[Unit]
+Description=Harness course project backend
+After=network.target
+
+[Service]
+Type=simple
+User=harness
+Group=harness
+WorkingDirectory=/opt/harness
+StateDirectory=harness
+Environment=HARNESS_DATA_DIR=/var/lib/harness
+Environment=HARNESS_TIMEZONE=Asia/Shanghai
+Environment=HARNESS_HOST=127.0.0.1
+Environment=HARNESS_PORT=8000
+EnvironmentFile=-/etc/harness/harness.env
+ExecStart=/opt/harness/.venv/bin/python -m harness serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

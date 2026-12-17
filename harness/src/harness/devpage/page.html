@@ -1,0 +1,581 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harness 群聊与看板</title>
+  <style>
+    :root { color-scheme: light; }
+    body {
+      margin: 0;
+      font-family: "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+      background: #f4f1ea;
+      color: #1f1a14;
+    }
+    main { max-width: 980px; margin: 0 auto; padding: 24px 16px 48px; }
+    h1 { font-size: 1.4rem; margin: 0 0 8px; }
+    h2 { font-size: 1.05rem; margin: 18px 0 8px; }
+    .hint { color: #5c5348; font-size: 0.92rem; }
+    form, .panel { display: grid; gap: 10px; }
+    label { display: grid; gap: 4px; font-size: 0.92rem; }
+    input, textarea, select, button {
+      font: inherit;
+      padding: 8px 10px;
+      border: 1px solid #c8bfb0;
+      border-radius: 8px;
+      background: #fff;
+    }
+    textarea { min-height: 80px; resize: vertical; }
+    button { cursor: pointer; background: #243024; color: #f7f3ea; border-color: #243024; }
+    button.secondary { background: #fff; color: #243024; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .error { color: #8d2a2a; min-height: 1.2em; margin: 0; }
+    #board {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .column-wrap {
+      background: #fff;
+      border: 1px solid #c8bfb0;
+      border-radius: 12px;
+      padding: 10px;
+      display: grid;
+      gap: 8px;
+      align-content: start;
+    }
+    .column-wrap h3 { margin: 0; font-size: 0.95rem; }
+    .column { display: grid; gap: 8px; min-height: 48px; }
+    .card {
+      border: 1px solid #e4ddd2;
+      border-radius: 10px;
+      padding: 8px;
+      display: grid;
+      gap: 4px;
+      background: #fbfaf7;
+    }
+    .card strong, .card p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .card small { color: #6b6258; font-size: 0.8rem; }
+    .card label { grid-template-columns: auto 1fr; align-items: center; }
+    .empty { margin: 0; color: #6b6258; font-size: 0.85rem; }
+    #log {
+      display: grid;
+      gap: 8px;
+      min-height: 240px;
+      max-height: 480px;
+      overflow: auto;
+      padding: 12px;
+      background: #fff;
+      border: 1px solid #c8bfb0;
+      border-radius: 12px;
+    }
+    article.message { display: grid; gap: 2px; }
+    article.message strong { font-size: 0.92rem; }
+    article.message time, article.message small { color: #6b6258; font-size: 0.8rem; }
+    article.message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #status { margin: 0; font-size: 0.9rem; }
+    @media (max-width: 800px) {
+      #board { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Harness 群聊与看板</h1>
+    <p class="hint">登录后选择自己的小组，查看群聊和任务看板。助手被 @ 时只会把标记存下来，这一阶段不会回复。</p>
+
+    <section id="login-panel">
+      <form id="login-form">
+        <label>邮箱 <input id="email" name="email" type="email" autocomplete="email" required></label>
+        <label>口令 <input id="password" name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">登录</button>
+        <p id="login-error" class="error"></p>
+      </form>
+    </section>
+
+    <section id="chat-panel" hidden>
+      <div class="row">
+        <p id="who" class="hint"></p>
+        <button id="logout" class="secondary" type="button">退出</button>
+      </div>
+      <label>小组
+        <select id="group"></select>
+      </label>
+      <p id="status">未连接</p>
+
+      <h2>任务看板</h2>
+      <p class="hint">任务由助手发布。组员只能修改状态，此页不能直接新建或删除。</p>
+      <div id="board">
+        <section class="column-wrap">
+          <h3>待办</h3>
+          <div id="col-todo" class="column"></div>
+        </section>
+        <section class="column-wrap">
+          <h3>进行中</h3>
+          <div id="col-doing" class="column"></div>
+        </section>
+        <section class="column-wrap">
+          <h3>已完成</h3>
+          <div id="col-done" class="column"></div>
+        </section>
+      </div>
+      <p id="task-error" class="error"></p>
+
+      <h2>群聊</h2>
+      <div id="log"></div>
+      <div class="row">
+        <button id="older" class="secondary" type="button">更早的消息</button>
+        <button id="reconnect" class="secondary" type="button">重新连接</button>
+      </div>
+      <form id="send-form">
+        <label>内容
+          <textarea id="content" maxlength="4000" required></textarea>
+        </label>
+        <label>提及的用户 id，用逗号分隔
+          <input id="mentions" placeholder="例如 2, 3">
+        </label>
+        <label class="row"><input id="mention-assistant" type="checkbox"> 同时 @助手</label>
+        <button type="submit">发送</button>
+        <p id="send-error" class="error"></p>
+      </form>
+    </section>
+  </main>
+  <script>
+    const tokenKey = "harness.dev.token";
+    const statuses = ["todo", "doing", "done"];
+    const statusLabels = { todo: "待办", doing: "进行中", done: "已完成" };
+    const loginPanel = document.querySelector("#login-panel");
+    const chatPanel = document.querySelector("#chat-panel");
+    const loginError = document.querySelector("#login-error");
+    const sendError = document.querySelector("#send-error");
+    const taskError = document.querySelector("#task-error");
+    const who = document.querySelector("#who");
+    const groupSelect = document.querySelector("#group");
+    const statusLine = document.querySelector("#status");
+    const log = document.querySelector("#log");
+    let token = sessionStorage.getItem(tokenKey) || "";
+    let socket = null;
+    let pingTimer = null;
+    let seen = new Set();
+    let tasks = new Map();
+    let members = new Map();
+    let currentGroup = "";
+    let viewerRole = "";
+
+    function errorMessage(data, fallback) {
+      if (data && data.error && data.error.message) return data.error.message;
+      return fallback;
+    }
+
+    async function api(path, options) {
+      const headers = Object.assign({}, options && options.headers);
+      if (token) headers.Authorization = "Bearer " + token;
+      if (options && options.body) headers["Content-Type"] = "application/json";
+      const response = await fetch(path, Object.assign({}, options, { headers: headers }));
+      const data = await response.json().catch(function () { return {}; });
+      if (response.status === 401) {
+        clearSession();
+        throw new Error(errorMessage(data, "未登录或登录已失效"));
+      }
+      if (!response.ok) {
+        const error = new Error(errorMessage(data, "请求失败"));
+        error.status = response.status;
+        throw error;
+      }
+      return data;
+    }
+
+    function clearSession() {
+      token = "";
+      viewerRole = "";
+      tasks = new Map();
+      members = new Map();
+      sessionStorage.removeItem(tokenKey);
+      closeSocket();
+      chatPanel.hidden = true;
+      loginPanel.hidden = false;
+    }
+
+    function setStatus(text) {
+      statusLine.textContent = text;
+    }
+
+    function assigneeLabel(task) {
+      if (!task.assignee_id) return "未分配";
+      const name = members.get(task.assignee_id);
+      return name ? "负责人 " + name : "负责人 " + task.assignee_id;
+    }
+
+    function renderCard(task) {
+      const card = document.createElement("article");
+      card.className = "card";
+      const title = document.createElement("strong");
+      // Titles and descriptions are assigned with textContent so markup stays literal.
+      title.textContent = task.title || "";
+      card.append(title);
+      if (task.description) {
+        const description = document.createElement("p");
+        description.textContent = task.description;
+        card.append(description);
+      }
+      const meta = document.createElement("small");
+      const parts = ["编号 " + task.id, assigneeLabel(task)];
+      if (task.due_at) parts.push("截止 " + task.due_at);
+      if (task.completed_at) parts.push("完成于 " + task.completed_at);
+      meta.textContent = parts.join(" · ");
+      card.append(meta);
+      if (viewerRole === "student") {
+        const label = document.createElement("label");
+        const caption = document.createElement("span");
+        caption.textContent = "状态";
+        const select = document.createElement("select");
+        statuses.forEach(function (value) {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = statusLabels[value];
+          if (task.status === value) option.selected = true;
+          select.append(option);
+        });
+        select.addEventListener("change", function () {
+          changeStatus(task.id, select.value, task.status, select);
+        });
+        label.append(caption, select);
+        card.append(label);
+      }
+      return card;
+    }
+
+    function renderBoard() {
+      statuses.forEach(function (status) {
+        const column = document.querySelector("#col-" + status);
+        if (!column) return;
+        column.replaceChildren();
+        const items = [];
+        tasks.forEach(function (task) {
+          if (task.status === status) items.push(task);
+        });
+        items.sort(function (a, b) { return a.id - b.id; });
+        if (!items.length) {
+          const empty = document.createElement("p");
+          empty.className = "empty";
+          empty.textContent = "暂无";
+          column.append(empty);
+          return;
+        }
+        items.forEach(function (task) { column.append(renderCard(task)); });
+      });
+    }
+
+    function rememberTask(task) {
+      if (!task || !Number.isInteger(task.id)) return;
+      tasks.set(task.id, task);
+      renderBoard();
+    }
+
+    function forgetTask(data) {
+      if (!data || !Number.isInteger(data.id)) return;
+      tasks.delete(data.id);
+      renderBoard();
+    }
+
+    function changeStatus(taskId, status, previous, select) {
+      if (!currentGroup || status === previous) return;
+      const groupId = currentGroup;
+      taskError.textContent = "";
+      select.disabled = true;
+      api(
+        "/api/groups/" + encodeURIComponent(groupId) + "/tasks/" + taskId + "/status",
+        { method: "PATCH", body: JSON.stringify({ status: status }) }
+      ).then(function (updated) {
+        if (currentGroup !== groupId) return;
+        rememberTask(updated);
+      }).catch(function (err) {
+        select.value = previous;
+        taskError.textContent = err.message || "无法修改状态";
+      }).finally(function () {
+        select.disabled = false;
+      });
+    }
+
+    function appendMessage(message, prepend) {
+      if (!message || seen.has(message.id)) return;
+      seen.add(message.id);
+      const sender = message.sender || {};
+      const article = document.createElement("article");
+      article.className = "message";
+      const name = document.createElement("strong");
+      name.textContent = sender.display_name || "未知";
+      const time = document.createElement("time");
+      time.textContent = message.created_at || "";
+      time.dateTime = message.created_at || "";
+      const body = document.createElement("p");
+      body.textContent = message.content || "";
+      article.append(name, time, body);
+      if (message.mention_assistant || (message.mentions && message.mentions.length)) {
+        const meta = document.createElement("small");
+        const parts = [];
+        if (message.mentions && message.mentions.length) {
+          parts.push("提及 " + message.mentions.join("、"));
+        }
+        if (message.mention_assistant) parts.push("@助手");
+        meta.textContent = parts.join(" · ");
+        article.append(meta);
+      }
+      if (prepend) log.prepend(article);
+      else log.append(article);
+    }
+
+    function closeSocket() {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      if (socket) {
+        const old = socket;
+        socket = null;
+        old.close();
+      }
+    }
+
+    function connect(groupId) {
+      closeSocket();
+      if (!groupId || !token) return;
+      const proto = location.protocol === "https:" ? "wss://" : "ws://";
+      const next = new WebSocket(proto + location.host + "/ws/groups/" + encodeURIComponent(groupId));
+      socket = next;
+      setStatus("正在连接…");
+      next.addEventListener("open", function () {
+        if (socket !== next) return;
+        next.send(JSON.stringify({ type: "auth", token: token }));
+      });
+      next.addEventListener("message", function (event) {
+        if (socket !== next) return;
+        let payload;
+        try { payload = JSON.parse(event.data); }
+        catch (err) { return; }
+        if (payload.type === "ready") {
+          setStatus("已连接，最新消息 id " + payload.last_message_id);
+          pingTimer = setInterval(function () {
+            if (socket === next && next.readyState === WebSocket.OPEN) {
+              next.send(JSON.stringify({ type: "ping" }));
+            }
+          }, 25000);
+          return;
+        }
+        if (payload.type === "message.created") {
+          appendMessage(payload.data, false);
+          log.scrollTop = log.scrollHeight;
+          return;
+        }
+        if (payload.type === "task.created" || payload.type === "task.updated") {
+          rememberTask(payload.data);
+          return;
+        }
+        if (payload.type === "task.deleted") {
+          forgetTask(payload.data);
+          return;
+        }
+      });
+      next.addEventListener("close", function (event) {
+        if (socket === next) {
+          setStatus("连接已关闭（" + event.code + "）");
+          socket = null;
+        }
+      });
+    }
+
+    async function loadHistory(groupId) {
+      const data = await api("/api/groups/" + encodeURIComponent(groupId) + "/messages");
+      log.replaceChildren();
+      seen = new Set();
+      (data.messages || []).forEach(function (message) { appendMessage(message, false); });
+      log.scrollTop = log.scrollHeight;
+    }
+
+    async function loadMembers(groupId) {
+      const data = await api("/api/groups/" + encodeURIComponent(groupId));
+      if (currentGroup !== groupId) return;
+      const next = new Map();
+      (data.members || []).forEach(function (member) {
+        if (member && typeof member.user_id === "number") {
+          next.set(member.user_id, member.display_name || "");
+        }
+      });
+      members = next;
+    }
+
+    async function loadTasks(groupId) {
+      const data = await api("/api/groups/" + encodeURIComponent(groupId) + "/tasks");
+      if (currentGroup !== groupId) return;
+      const next = new Map();
+      (data.tasks || []).forEach(function (task) {
+        if (task && Number.isInteger(task.id)) next.set(task.id, task);
+      });
+      tasks = next;
+      renderBoard();
+    }
+
+    async function openGroup(groupId) {
+      currentGroup = groupId;
+      sendError.textContent = "";
+      taskError.textContent = "";
+      closeSocket();
+      log.replaceChildren();
+      seen = new Set();
+      tasks = new Map();
+      members = new Map();
+      renderBoard();
+      if (!groupId) {
+        setStatus("还没有加入任何小组");
+        return;
+      }
+      try {
+        await loadHistory(groupId);
+      } catch (err) {
+        sendError.textContent = err.message || "无法读取消息";
+      }
+      try {
+        await loadMembers(groupId);
+      } catch (err) {
+        members = new Map();
+      }
+      try {
+        await loadTasks(groupId);
+      } catch (err) {
+        taskError.textContent = err.message || "无法读取任务";
+      }
+      connect(groupId);
+    }
+
+    async function showChat() {
+      const me = await api("/api/me");
+      viewerRole = me.user.role || "";
+      const identity = me.user.email || me.user.username;
+      who.textContent = me.user.display_name + "（" + identity + "）";
+      const listing = await api("/api/groups");
+      groupSelect.replaceChildren();
+      const groups = listing.groups || [];
+      groups.forEach(function (group) {
+        const option = document.createElement("option");
+        option.value = group.id;
+        option.textContent = group.name;
+        groupSelect.append(option);
+      });
+      loginPanel.hidden = true;
+      chatPanel.hidden = false;
+      await openGroup(groups.length ? groups[0].id : "");
+    }
+
+    document.querySelector("#login-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      loginError.textContent = "";
+      const body = {
+        email: document.querySelector("#email").value,
+        password: document.querySelector("#password").value
+      };
+      fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body)
+      }).then(function (response) {
+        return response.json().then(function (data) { return { response: response, data: data }; });
+      }).then(function (result) {
+        if (!result.response.ok) {
+          loginError.textContent = errorMessage(result.data, "登录失败");
+          return;
+        }
+        token = result.data.token;
+        sessionStorage.setItem(tokenKey, token);
+        return showChat();
+      }).catch(function (err) {
+        loginError.textContent = err.message || "登录失败";
+      });
+    });
+
+    document.querySelector("#logout").addEventListener("click", function () {
+      const current = token;
+      clearSession();
+      if (!current) return;
+      fetch("/api/auth/logout", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + current }
+      }).catch(function () {});
+    });
+
+    groupSelect.addEventListener("change", function () {
+      openGroup(groupSelect.value).catch(function (err) {
+        sendError.textContent = err.message || "无法打开小组";
+      });
+    });
+
+    document.querySelector("#reconnect").addEventListener("click", function () {
+      if (currentGroup) connect(currentGroup);
+    });
+
+    document.querySelector("#older").addEventListener("click", function () {
+      if (!currentGroup) return;
+      const first = log.querySelector("article");
+      let beforeId = null;
+      seen.forEach(function (id) {
+        if (beforeId === null || id < beforeId) beforeId = id;
+      });
+      if (beforeId === null) return;
+      api("/api/groups/" + encodeURIComponent(currentGroup) + "/messages?before_id=" + beforeId)
+        .then(function (data) {
+          const batch = data.messages || [];
+          if (!batch.length) {
+            sendError.textContent = "没有更早的消息";
+            return;
+          }
+          sendError.textContent = "";
+          batch.slice().reverse().forEach(function (message) { appendMessage(message, true); });
+          if (first) first.scrollIntoView();
+        })
+        .catch(function (err) {
+          sendError.textContent = err.message || "加载失败";
+        });
+    });
+
+    document.querySelector("#send-form").addEventListener("submit", function (event) {
+      event.preventDefault();
+      sendError.textContent = "";
+      if (!currentGroup) return;
+      const rawMentions = document.querySelector("#mentions").value.trim();
+      const mentions = [];
+      if (rawMentions) {
+        const parts = rawMentions.split(/[,，\s]+/);
+        for (let i = 0; i < parts.length; i += 1) {
+          if (!parts[i]) continue;
+          if (!/^[1-9][0-9]*$/.test(parts[i])) {
+            sendError.textContent = "提及的用户 id 必须是正整数";
+            return;
+          }
+          mentions.push(Number(parts[i]));
+        }
+      }
+      const body = {
+        content: document.querySelector("#content").value,
+        mentions: mentions,
+        mention_assistant: document.querySelector("#mention-assistant").checked
+      };
+      api("/api/groups/" + encodeURIComponent(currentGroup) + "/messages", {
+        method: "POST",
+        body: JSON.stringify(body)
+      }).then(function (message) {
+        document.querySelector("#content").value = "";
+        appendMessage(message, false);
+        log.scrollTop = log.scrollHeight;
+      }).catch(function (err) {
+        sendError.textContent = err.message || "发送失败";
+      });
+    });
+
+    if (token) {
+      showChat().catch(function (err) {
+        loginError.textContent = err.message || "登录已失效";
+        clearSession();
+      });
+    }
+  </script>
+</body>
+</html>

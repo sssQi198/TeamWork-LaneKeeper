@@ -103,11 +103,22 @@ export function boardView(snap) {
       </div>`
     : '';
 
+  const unassignedCount = tasks.filter(t => !t.ownerId).length;
+  const canActuallyPublish = snap.canPublish && unassignedCount === 0;
   const summaryPill = published
     ? statusPill('ok', `已发布锁定 ${project.promptVersion || 'v1'}`)
-    : stats.approvals.ready
-      ? statusPill('ok', `全员已确认 (${stats.approvals.signed.length}/${stats.approvals.required})`)
-      : statusPill('warn', `等待确认 (${stats.approvals.signed.length}/${stats.approvals.required}) · 还差 ${missing} 人`);
+    : unassignedCount > 0
+      ? statusPill('warn', `还有 ${unassignedCount} 份任务未认领`)
+      : stats.approvals.ready
+        ? statusPill('ok', `全员已确认 (${stats.approvals.signed.length}/${stats.approvals.required})`)
+        : statusPill('warn', `等待确认 (${stats.approvals.signed.length}/${stats.approvals.required}) · 还差 ${missing} 人`);
+  const summaryHint = published
+    ? '成员可复制每份任务的提示词开工'
+    : unassignedCount > 0
+      ? '全部任务认领且全员确认后，可在下方发布并锁定'
+      : stats.approvals.ready
+        ? '全部条件已齐备，组长可在下方确认栏发布分工'
+        : '全员确认后可发布并锁定';
 
   return `
     <section class="board">
@@ -131,13 +142,22 @@ export function boardView(snap) {
               <div class="n-head">${icon('lanes', 12)}管家</div>
               <p>${published
                 ? '分工锁定后，要开下一轮请组长到「小组」页点「开始新一轮」。现在可以复制每人的提示词开工。'
-                : `还差 ${missing} 人确认。确认只代表“我看过并同意这份分工”，不代表已经做完。`}</p>
+                : unassignedCount > 0
+                  ? `还有 ${unassignedCount} 份任务未认领，点开任务卡片即可认领；认领后全员确认再发布。`
+                  : stats.approvals.ready
+                    ? '全员已确认分工，现在处于待发布状态。组长点下方「发布分工」后，任务会锁定并生成每人提示词。'
+                    : `还差 ${missing} 人确认。确认只代表“我看过并同意这份分工”，不代表已经做完。`}</p>
               ${reminder?.label ? `<div class="tiny muted mono">距离截止 ${esc(reminder.label)}</div>` : ''}
             </aside>
           </div>
 
           <details class="brief">
-            <summary>${icon('doc', 13)}<span class="brief-title">原始作业要求</span><span class="chev">${esc(project.brief.length)} 字 · 展开</span></summary>
+            <summary>
+              ${icon('doc', 13)}
+              <span class="brief-title">原始作业要求</span>
+              <span class="chev chev-closed">${esc(project.brief.length)} 字 · 展开</span>
+              <span class="chev chev-open">${esc(project.brief.length)} 字 · 收起</span>
+            </summary>
             <div class="brief-body"><pre>${esc(project.brief)}</pre></div>
           </details>
         </div>
@@ -145,13 +165,13 @@ export function boardView(snap) {
         <div class="board-summary-foot">
           <div class="row wrap" style="gap:10px">
             ${summaryPill}
-            <span class="small muted">${published ? '成员可复制每份任务的提示词开工' : '全员确认后可发布并锁定'}</span>
+            <span class="small muted">${summaryHint}</span>
           </div>
           ${published
-            ? `<button class="btn action sm" data-action="all-prompts">${icon('copy', 12)}全部提示词</button>`
-            : me.isLeader
-              ? `<button class="btn primary sm" data-action="publish" ${snap.canPublish ? '' : 'disabled'} title="${snap.canPublish ? '' : '全员确认后才能发布'}">★ 发布分工</button>`
-              : '<span class="small muted">全员确认后由组长发布</span>'}
+            ? `<button class="btn sm" data-action="go-submissions">${icon('commit', 12)}看提交检查</button>`
+            : canActuallyPublish
+              ? '<span class="small strong" style="color:var(--ok)">✓ 可以发布了</span>'
+              : ''}
         </div>
       </div>
 
@@ -206,6 +226,7 @@ function taskView(snap, task, { published }) {
         <div class="task-owner">
           ${owner?.role ? `<span class="role-hint">${esc(owner.role)}</span>` : ''}
           ${ownerBadge}
+          <span class="task-toggle">${open ? '收起' : '详情'}</span>
         </div>
       </div>
       <div class="task-content">
@@ -283,20 +304,36 @@ function approvalView(snap) {
   }
   const signedSet = new Set(stats.approvals.signed);
   const mySigned = signedSet.has(me.id);
+  const myHasTask = snap.tasks.some(t => t.ownerId === me.id);
+  const unassignedCount = snap.tasks.filter(t => !t.ownerId).length;
+  const publishReady = canPublish && unassignedCount === 0;
+  const publishHint = unassignedCount > 0
+    ? `还有 ${unassignedCount} 份任务未认领，全部认领后才能发布`
+    : '全员确认后才能发布';
+  const signDisabled = !mySigned && !myHasTask;
+  const stateNote = unassignedCount > 0
+    ? `，还有 ${unassignedCount} 份任务未认领`
+    : stats.approvals.ready
+      ? '，可以发布'
+      : '';
   return `<div class="approval">
-    <span class="state"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认${stats.approvals.ready ? '，可以发布' : ''}</span>
+    <span class="state"><b>${stats.approvals.signed.length}/${stats.approvals.required}</b> 已确认${stateNote}</span>
     <div class="seals">
       ${snap.members.map(m => {
         const ok = signedSet.has(m.id);
-        return `<button class="seal ${ok ? 'ok' : ''}" type="button" data-approve="${esc(m.id)}" ${m.id !== me.id ? 'disabled title="只能确认自己"' : ''}>
+        const isSelf = m.id === me.id;
+        const disabled = !isSelf || (!ok && !myHasTask);
+        const title = !isSelf ? '只能确认自己' : (!ok && !myHasTask ? '请先在上方分工板认领一份任务' : '');
+        return `<button class="seal ${ok ? 'ok' : ''}" type="button" data-approve="${esc(m.id)}" ${disabled ? 'disabled' : ''} ${title ? `title="${title}"` : ''}>
           <span>${ok ? '✓' : '◷'}</span>${esc(m.name)}
         </button>`;
       }).join('')}
     </div>
     <div class="cta">
-      <button class="btn sm" data-action="toggle-my-sign">${mySigned ? '撤回我的确认' : '我确认这份分工'}</button>
+      <button class="btn sm" data-action="toggle-my-sign" ${signDisabled ? 'disabled title="请先在上方分工板认领一份任务"' : ''}>${mySigned ? '撤回我的确认' : '我确认这份分工'}</button>
+      ${signDisabled ? '<span class="tiny muted">先认领任务再确认</span>' : ''}
       ${me.isLeader
-        ? `<button class="btn primary sm" data-action="publish" ${canPublish ? '' : 'disabled'} title="${canPublish ? '' : '全员确认后才能发布'}">★ 发布分工</button>`
+        ? `<button class="btn primary sm" data-action="publish" ${publishReady ? '' : 'disabled'} title="${publishReady ? '' : publishHint}">★ 发布分工</button>`
         : `<span class="small muted">等组长发布</span>`}
     </div>
   </div>`;
@@ -319,7 +356,7 @@ export function teamView(snap) {
       <div class="panel">
         <div class="panel-head">
           <h2>邀请成员</h2>
-          <span class="tiny muted">把邀请码发给他们，注册时选择“加入小组”</span>
+          <span class="tiny muted">把邀请码发给他们，注册登录后在「选择小组」页点“加入小组”</span>
         </div>
         <div class="panel-body">
           <div class="invite">
@@ -585,7 +622,7 @@ export function chatAsideStatsHtml(snap) {
   const { stats, project } = snap;
   return `
     <div><span>确认</span><b>${stats.approvals.signed.length}/${stats.approvals.required}</b></div>
-    <div><span>发布</span><b>${project.status === 'published' ? esc(project.promptVersion || '已发布') : '未发布'}</b></div>
+    <div><span>发布</span><b>${project.status === 'published' ? esc(project.promptVersion || '已发布') : project.status === 'confirmed' ? '待发布' : '未发布'}</b></div>
     <div><span>提交</span><b>${stats.submissions} 份</b></div>
     <div><span>缺口</span><b>${stats.failing + stats.warning} 份</b></div>`;
 }
@@ -610,7 +647,7 @@ export function chatView(snap) {
           </div>
           <div class="chat-compose-wrap">
             <form class="chat-compose" data-form="chat">
-              <textarea name="text" rows="2" maxlength="2000" data-chat-user="${esc(store.user.id)}" data-chat-group="${esc(snap.group.id)}" placeholder="说点什么，或 @管家 提问" aria-label="消息">${esc(local.draft)}</textarea>
+              <textarea name="text" rows="2" maxlength="2000" data-chat-user="${esc(store.user.id)}" data-chat-group="${esc(snap.group.id)}" placeholder="说点什么，或 @管家 提问（Enter 发送，Shift+Enter 换行）" aria-label="消息">${esc(local.draft)}</textarea>
               <div class="chat-actions">
                 <button class="btn ghost sm" type="button" data-action="mention-agent">${icon('at', 12)}管家</button>
                 <button class="btn action sm" type="submit">发送</button>
@@ -786,11 +823,14 @@ export function clearChatSession(uid) {
 
 function messageView(m) {
   const mine = m.authorId === store.user?.id;
+  const authorLabel = m.agent
+    ? (m.authorName && m.authorName !== '管家' ? `<span class="bot-tag">管家</span><b>${esc(m.authorName)}</b>` : '<span class="bot-tag">管家</span><span class="bot-role">只读助手</span>')
+    : `<b>${esc(m.authorName)}</b>`;
   return `
     <div class="msg ${m.agent ? 'agent' : ''} ${mine ? 'me' : ''}" data-message-id="${esc(m.id)}">
       ${m.agent ? '' : `<span class="avatar" aria-hidden="true">${esc((m.authorName || '?').slice(0, 1))}</span>`}
       <div class="bubble">
-        <div class="meta">${m.agent ? '<span class="bot-tag">管家</span>' : ''}<b>${esc(m.authorName)}</b><span>${esc(timeAgo(m.at))}</span></div>
+        <div class="meta">${authorLabel}<span>${esc(timeAgo(m.at))}</span></div>
         <div class="body">${linkify(esc(m.text))}</div>
         ${mine ? deliveryView(m.delivery) : ''}
       </div>
@@ -824,16 +864,16 @@ export function openTaskEditor(snap, task) {
   const published = snap.project.status === 'published';
   const canEdit = !published && snap.me.isLeader;
   const body = `
-    <div class="field"><label>任务标题</label><input class="input" data-f="title" value="${esc(task.title)}" ${canEdit ? '' : 'disabled'} /></div>
-    <div class="field"><label>要做什么</label><textarea class="textarea" data-f="goal" rows="3" ${canEdit ? '' : 'disabled'}>${esc(task.goal)}</textarea></div>
-    <div class="field"><label>负责人</label>
-      <select class="select" data-f="ownerId" ${canEdit ? '' : 'disabled'}>
-        ${task.ownerId ? '' : '<option value="" selected>未认领</option>'}
+    <div class="field"><label for="task-edit-title">任务标题</label><input id="task-edit-title" class="input" data-f="title" value="${esc(task.title)}" ${canEdit ? '' : 'disabled'} /></div>
+    <div class="field"><label for="task-edit-goal">要做什么</label><textarea id="task-edit-goal" class="textarea" data-f="goal" rows="3" ${canEdit ? '' : 'disabled'}>${esc(task.goal)}</textarea></div>
+    <div class="field"><label for="task-edit-owner">负责人</label>
+      <select id="task-edit-owner" class="select" data-f="ownerId" ${canEdit ? '' : 'disabled'}>
+        <option value="" ${task.ownerId ? '' : 'selected'}>未认领</option>
         ${snap.members.map(m => `<option value="${esc(m.id)}" ${m.id === task.ownerId ? 'selected' : ''}>${esc(m.name)}${m.id === snap.me.id ? '（我）' : ''}</option>`).join('')}
       </select>
     </div>
-    <div class="field"><label>文件边界 <span class="hint">一行一个</span></label><textarea class="textarea" data-f="files" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.files || []).join('\n'))}</textarea></div>
-    <div class="field"><label>验收清单 <span class="hint">一行一条</span></label><textarea class="textarea" data-f="acceptance" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.acceptance || []).join('\n'))}</textarea></div>
+    <div class="field"><label for="task-edit-files">文件边界 <span class="hint">一行一个</span></label><textarea id="task-edit-files" class="textarea" data-f="files" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.files || []).join('\n'))}</textarea></div>
+    <div class="field"><label for="task-edit-acceptance">验收清单 <span class="hint">一行一条</span></label><textarea id="task-edit-acceptance" class="textarea" data-f="acceptance" rows="4" ${canEdit ? '' : 'disabled'}>${esc((task.acceptance || []).join('\n'))}</textarea></div>
     ${published ? '<p class="tiny faint">已发布，任务锁定。要做下一份作业时，让组长在「小组」页点「开始新一轮」。</p>' : ''}
   `;
   const { dialog, close } = openModal({
@@ -858,7 +898,7 @@ export function openTaskEditor(snap, task) {
               };
               if (snap.me.isLeader) {
                 const nextOwner = get('ownerId');
-                if (nextOwner) payload.ownerId = nextOwner;
+                payload.ownerId = nextOwner || null;
               }
               const res = await run(() => api.patchTask(snap.group.id, task.id, payload), { success: '已保存' });
               if (res) {
@@ -923,6 +963,17 @@ export async function refreshSubmissions() {
   }
 }
 
+function applyApprovalUpdate(snap, data) {
+  snap.stats.approvals = data.approvals;
+  const allAssigned = snap.tasks.length > 0 && snap.tasks.every(t => Boolean(t.ownerId));
+  if (snap.project.status !== 'published') {
+    snap.project.status = data.status || (data.approvals.ready && allAssigned ? 'confirmed' : 'planning');
+  }
+  snap.canPublish = data.approvals.ready && snap.project.status !== 'published' && allAssigned;
+  setSnap(snap);
+  rerender();
+}
+
 /* ── delegated events ──────────────────────────────────────── */
 
 export function bindWorkspace(root) {
@@ -939,11 +990,8 @@ export function bindWorkspace(root) {
       const snap = store.snap;
       const isSigned = snap.stats.approvals.signed.includes(snap.me.id);
       const data = await run(() => api.sign(snap.group.id, isSigned ? 'revoke' : 'sign'), { success: isSigned ? '已撤回' : '已确认' });
-      if (data?.approvals) {
-        snap.stats.approvals = data.approvals;
-        snap.canPublish = data.approvals.ready && snap.project.status !== 'published';
-        setSnap(snap); rerender();
-      } else { await refreshSnapshot(); rerender(); }
+      if (data?.approvals) applyApprovalUpdate(snap, data);
+      else { await refreshSnapshot(); rerender(); }
       return;
     }
 
@@ -994,6 +1042,15 @@ export function bindWorkspace(root) {
 
   root.addEventListener('input', e => {
     if (e.target.matches?.('.chat-compose textarea')) saveChatDraft();
+  });
+
+  root.addEventListener('keydown', e => {
+    if (!e.target.matches?.('.chat-compose textarea')) return;
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    const text = String(e.target.value || '').trim();
+    if (!text) return;
+    void sendChat(text, { clearCompose: true });
   });
 
   root.addEventListener('click', async e => {
@@ -1057,37 +1114,6 @@ async function handleAction(action, e) {
       });
       return;
     }
-    case 'start-round': {
-      openModal({
-        title: '开始新一轮',
-        sub: '当前任务和提交会归档。成员和群聊还在。',
-        body: `
-          <div class="field"><label>新仓库 <span class="hint">owner/repo，可以先留空</span></label><input class="input mono" data-f="repo" placeholder="owner/repo" /></div>
-          <div class="field"><label>新作业要求 <span class="hint">至少 20 个字</span></label><textarea class="textarea" data-f="brief" rows="5"></textarea></div>
-          <div class="field"><label>新截止时间 <span class="hint">可以先不填</span></label><input class="input" data-f="deadline" type="datetime-local" /></div>`,
-        actions: [
-          { label: '取消', onClick: ({ close }) => close() },
-          {
-            label: '开始',
-            kind: 'primary',
-            onClick: async ({ dialog, close }) => {
-              const repo = dialog.querySelector('[data-f="repo"]')?.value.trim() || '';
-              const brief = dialog.querySelector('[data-f="brief"]')?.value.trim() || '';
-              const rawDeadline = dialog.querySelector('[data-f="deadline"]')?.value || '';
-              const payload = { repo, brief };
-              if (rawDeadline) payload.deadline = new Date(rawDeadline).toISOString();
-              const res = await run(() => api.startRound(gid, payload), { success: '新一轮已开始' });
-              if (!res) return;
-              close();
-              roundsCache = res.rounds || [];
-              if (res.snapshot) setSnap(res.snapshot);
-              else await refreshSnapshot();
-            }
-          }
-        ]
-      });
-      return;
-    }
     case 'resplit': {
       const res = await run(() => api.split(gid), { success: '已重新拆分' });
       if (res) { setSnap(res); rerender(); }
@@ -1104,11 +1130,8 @@ async function handleAction(action, e) {
     case 'toggle-my-sign': {
       const isSigned = snap.stats.approvals.signed.includes(snap.me.id);
       const data = await run(() => api.sign(gid, isSigned ? 'revoke' : 'sign'), { success: isSigned ? '已撤回' : '已确认' });
-      if (data?.approvals) {
-        snap.stats.approvals = data.approvals;
-        snap.canPublish = data.approvals.ready && snap.project.status !== 'published';
-        setSnap(snap); rerender();
-      } else { await refreshSnapshot(); rerender(); }
+      if (data?.approvals) applyApprovalUpdate(snap, data);
+      else { await refreshSnapshot(); rerender(); }
       return;
     }
     case 'publish': {

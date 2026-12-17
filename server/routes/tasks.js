@@ -1,7 +1,7 @@
 ﻿import { db, newId } from '../db.js';
 import { requireUser } from '../auth.js';
 import { bad, conflict, forbidden, notFound, readJson, sendJson } from '../lib/http.js';
-import { groupOf, leaderCheck, ensureEditable, taskView, snapshot, clearConfirmation } from '../model.js';
+import { groupOf, leaderCheck, ensureEditable, effectiveGroupStatus, taskView, snapshot, clearConfirmation } from '../model.js';
 
 const MAX_TASKS = 32;
 
@@ -24,9 +24,13 @@ export async function patchTask(req, res, groupId, taskId) {
   if (body.acceptance !== undefined && !Array.isArray(body.acceptance)) throw bad('验收清单需要是数组');
   let ownerId;
   if (body.ownerId !== undefined) {
-    const member = db.membershipById(String(body.ownerId));
-    if (!member || member.groupId !== group.id) throw bad('负责人不在这个小组');
-    ownerId = member.id;
+    if (body.ownerId === null || body.ownerId === '') {
+      ownerId = null;
+    } else {
+      const member = db.membershipById(String(body.ownerId));
+      if (!member || member.groupId !== group.id) throw bad('负责人不在这个小组');
+      ownerId = member.id;
+    }
   }
 
   const target = await db.updateTasks(tasks => {
@@ -77,8 +81,9 @@ export async function createTask(req, res, groupId) {
 }
 
 function assertPlanning(group, actionLabel) {
-  if (group.status === 'planning') return;
-  if (group.status === 'published') throw conflict(`分工已发布，不能${actionLabel}`, 'already_published');
+  const status = effectiveGroupStatus(group);
+  if (status === 'planning') return;
+  if (status === 'published') throw conflict(`分工已发布，不能${actionLabel}`, 'already_published');
   throw conflict(`只有草拟中可以${actionLabel}`, 'not_planning');
 }
 

@@ -4,7 +4,7 @@ import { hashPassword, inviteCode, hashCode } from '../lib/crypto.js';
 import { bad, conflict, forbidden, notFound, sendJson, readJson, parseQuery } from '../lib/http.js';
 import {
   groupOf, leaderCheck, snapshot, validateBrief, validateDeadline, projectView,
-  memberView, clearConfirmation
+  memberView, clearConfirmation, effectiveGroupStatus
 } from '../model.js';
 import { splitBrief } from '../splitter.js';
 
@@ -237,12 +237,19 @@ export async function removeMember(req, res, groupId, memberId) {
     return memberships.find(m => m.groupId === group.id && m.userId === group.leaderId) || null;
   });
   // hand the removed member's task to the leader
+  let reassigned = false;
   if (leaderMember) {
     await db.updateTasks(tasks => {
-      for (const t of tasks) if (t.groupId === group.id && t.ownerId === memberId) t.ownerId = leaderMember.id;
+      for (const t of tasks) {
+        if (t.groupId === group.id && t.ownerId === memberId) {
+          t.ownerId = leaderMember.id;
+          reassigned = true;
+        }
+      }
     });
   }
-  await accountChangeResetsConfirmation(group, target);
+  if (reassigned || target.userId) await clearConfirmation(group);
+  else await accountChangeResetsConfirmation(group, target);
   sendJson(res, 200, { ok: true });
 }
 
@@ -251,7 +258,7 @@ export async function resplit(req, res, groupId) {
   const user = requireUser(req);
   const { group } = groupOf(user, groupId);
   leaderCheck(user, group);
-  if (group.status !== 'planning') throw conflict('已确认或已发布的分工不能重新拆分', 'not_planning');
+  if (effectiveGroupStatus(group) !== 'planning') throw conflict('已确认或已发布的分工不能重新拆分', 'not_planning');
 
   const members = db.membersOf(group.id);
   if (!members.length) throw bad('小组还没有成员');

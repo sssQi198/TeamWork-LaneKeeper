@@ -2,7 +2,7 @@
 import { db } from '../db.js';
 import { requireUser } from '../auth.js';
 import { conflict, forbidden, sendJson } from '../lib/http.js';
-import { groupOf, approvalView, snapshot, ensureEditable, taskView } from '../model.js';
+import { groupOf, approvalView, effectiveGroupStatus, snapshot, ensureEditable, taskView } from '../model.js';
 import { taskPrompt, mergeProtocol, CONTRACT_VERSION } from '../prompts.js';
 
 /** POST /api/groups/:gid/approvals  { action: "sign" | "revoke" } — only for yourself. */
@@ -28,12 +28,13 @@ export async function signApproval(req, res, groupId) {
   });
 
   const next = approvalView(group);
+  const nextStatus = effectiveGroupStatus(group, { approvals: next });
   await db.updateGroups(groups => {
     const g = groups.find(x => x.id === group.id);
-    if (g && g.status !== 'published') g.status = next.ready ? 'confirmed' : 'planning';
+    if (g && g.status !== 'published') g.status = nextStatus;
   });
 
-  sendJson(res, 200, { approvals: next });
+  sendJson(res, 200, { approvals: next, status: nextStatus });
 }
 
 /** POST /api/groups/:gid/publish — leader only, requires every member to have signed. */

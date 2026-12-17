@@ -46,14 +46,23 @@ export function taskView(t, tasks) {
   };
 }
 
-export function projectView(group) {
+export function effectiveGroupStatus(group, { approvals, tasks } = {}) {
+  if (!group) return 'planning';
+  if (group.status === 'published') return 'published';
+  const currentApprovals = approvals || approvalView(group);
+  const currentTasks = tasks || db.tasksOf(group.id);
+  const allAssigned = currentTasks.length > 0 && currentTasks.every(t => Boolean(t.ownerId));
+  return currentApprovals.ready && allAssigned ? 'confirmed' : 'planning';
+}
+
+export function projectView(group, { approvals, tasks } = {}) {
   return {
     name: group.projectName || group.name,
     brief: group.brief || '',
     repo: group.repo || '',
     deadline: group.deadline || null,
     planSize: group.planSize || 0,
-    status: GROUP_STATUS.includes(group.status) ? group.status : 'planning',
+    status: effectiveGroupStatus(group, { approvals, tasks }),
     publishedAt: group.publishedAt || null,
     promptVersion: group.promptVersion || null,
     mergeDoc: group.mergeDoc || null
@@ -186,7 +195,7 @@ export function snapshot(user, groupId) {
       leaderId: group.leaderId,
       createdAt: group.createdAt
     },
-    project: projectView(group),
+    project: projectView(group, { approvals, tasks: storedTasks }),
     me: { ...memberView(membership), isLeader: group.leaderId === user.id },
     members,
     tasks,

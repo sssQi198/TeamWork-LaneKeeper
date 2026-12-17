@@ -148,10 +148,17 @@ async function main() {
   ok('publish blocked with one missing', noPublishYet.status === 409 && noPublishYet.data?.error?.includes('1 人'), JSON.stringify(noPublishYet.data));
 
   const signC = await main.memberC.post(`/api/groups/${gid}/approvals`, { action: 'sign' });
-  ok('member C confirms', signC.status === 200 && signC.data.approvals.ready === true);
+  ok('member C confirms and status becomes confirmed', signC.status === 200 && signC.data.approvals.ready === true && signC.data.status === 'confirmed', JSON.stringify(signC.data));
+
+  const meConfirmed = await leader.get('/api/auth/me');
+  const listedConfirmed = meConfirmed.data?.groups?.find(g => g.id === gid);
+  ok('me list shows confirmed status before publish', meConfirmed.status === 200 && listedConfirmed?.status === 'confirmed', JSON.stringify(listedConfirmed));
 
   const publish = await leader.post(`/api/groups/${gid}/publish`);
   ok('publish succeeds when ready', publish.status === 200 && publish.data?.prompts?.length === 3);
+  const mePublished = await leader.get('/api/auth/me');
+  const listedPublished = mePublished.data?.groups?.find(g => g.id === gid);
+  ok('me list shows published status after publish', mePublished.status === 200 && listedPublished?.status === 'published', JSON.stringify(listedPublished));
   ok('prompt version present', typeof publish.data?.version === 'string' && publish.data.version.startsWith('v'));
   ok('prompts are per member', new Set(publish.data.prompts.map(p => p.ownerName)).size >= 2);
 
@@ -202,6 +209,24 @@ async function main() {
     resplit4.status === 200 && resplit4.data?.members?.length === 4 && resplit4.data?.tasks?.length === 4,
     `members=${resplit4.data?.members?.length}, tasks=${resplit4.data?.tasks?.length}`
   );
+
+  // canPublish and status stay planning when tasks are still unassigned, and leader can still claim or unassign
+  const createdU = await leader.post('/api/groups', { name: '未认领校验组', brief, deadline, planSize: 3, repo: '' });
+  const gidU = createdU.data?.group?.id;
+  const firstTaskId = createdU.data?.snapshot?.tasks?.[0]?.id;
+  const secondTaskId = createdU.data?.snapshot?.tasks?.[1]?.id;
+  await leader.post(`/api/groups/${gidU}/tasks/${firstTaskId}/claim`);
+  const signU = await leader.post(`/api/groups/${gidU}/approvals`, { action: 'sign' });
+  ok('sign stays planning when unassigned tasks remain', signU.status === 200 && signU.data?.approvals?.ready === true && signU.data?.status === 'planning', JSON.stringify(signU.data));
+  const snapU = await leader.get(`/api/groups/${gidU}`);
+  ok('canPublish is false and project status is planning when unassigned tasks remain', snapU.status === 200 && snapU.data?.stats?.approvals?.ready === true && snapU.data?.canPublish === false && snapU.data?.project?.status === 'planning');
+  const meU = await leader.get('/api/auth/me');
+  const listedU = meU.data?.groups?.find(g => g.id === gidU);
+  ok('me list matches planning status when unassigned tasks remain', meU.status === 200 && listedU?.status === 'planning', JSON.stringify(listedU));
+  const claimSecondU = await leader.post(`/api/groups/${gidU}/tasks/${secondTaskId}/claim`);
+  ok('leader can still claim remaining unassigned task', claimSecondU.status === 200);
+  const unassign = await leader.patch(`/api/groups/${gidU}/tasks/${firstTaskId}`, { ownerId: null });
+  ok('leader can unassign task via PATCH ownerId null', unassign.status === 200 && unassign.data?.task?.ownerId === null);
 
   console.log(`\n${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);

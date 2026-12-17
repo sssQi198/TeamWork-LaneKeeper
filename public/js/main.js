@@ -55,6 +55,13 @@ function clearSession({ broadcast = true } = {}) {
   store.workspaceVersion++;
   store.user = null; store.groups = []; store.snap = null; store.groupId = null;
   store.authTab = 'login'; store.route = 'auth';
+  if (location.hash) {
+    if (typeof history !== 'undefined' && typeof history.replaceState === 'function') {
+      history.replaceState(null, '', (location.pathname || '/') + (location.search || ''));
+    } else {
+      location.hash = '';
+    }
+  }
   render();
   if (broadcast) {
     try {
@@ -104,6 +111,22 @@ async function boot() {
   await route();
 }
 
+async function refreshGroupsList(version) {
+  const user = store.user;
+  if (!user) return;
+  try {
+    const me = await api.me();
+    if (version !== routeVersion || store.user !== user || store.route !== 'groups') return;
+    const next = me.groups || [];
+    const changed = JSON.stringify(next) !== JSON.stringify(store.groups);
+    store.user = me.user || store.user;
+    store.groups = next;
+    if (changed) render();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) clearSession({ broadcast: false });
+  }
+}
+
 async function route() {
   saveChatDraft();
   cancelChatHistory();
@@ -120,6 +143,7 @@ async function route() {
       userAskedGroups = false;
       store.route = 'groups';
       render();
+      void refreshGroupsList(version);
       return;
     }
     // First arrival only. 切换小组 sets #/groups after route is already "workspace".
@@ -129,6 +153,7 @@ async function route() {
     }
     store.route = 'groups';
     render();
+    void refreshGroupsList(version);
     return;
   }
   if (store.groupId === r.groupId && store.snap) {
@@ -330,14 +355,22 @@ function roleBadgeHtml(isLeader) {
     : '<span class="role-badge member">○ 组员</span>';
 }
 
+function railStatusText(project) {
+  if (project.status === 'published') return `已发布 ${esc(project.promptVersion || '')}`;
+  if (project.status === 'confirmed') return '待发布';
+  return '草拟中';
+}
+
 function topStatusPillHtml(project, stats) {
   if (project.status === 'published') {
     return '<span class="status-pill ok"><span class="sym">✓</span><span>已发布</span></span>';
   }
   const signed = stats.approvals.signed.length;
   const required = stats.approvals.required;
-  const ready = stats.approvals.ready;
-  return `<span class="status-pill ${ready ? 'ok' : 'warn'}"><span class="sym">${ready ? '✓' : '◷'}</span><span>确认 ${signed}/${required}</span></span>`;
+  if (project.status === 'confirmed') {
+    return `<span class="status-pill ok"><span class="sym">✓</span><span>待发布 · ${signed}/${required}</span></span>`;
+  }
+  return `<span class="status-pill warn"><span class="sym">◷</span><span>确认 ${signed}/${required}</span></span>`;
 }
 
 function updateChatWorkspaceInPlace(snap) {
@@ -352,7 +385,7 @@ function updateChatWorkspaceInPlace(snap) {
   if (railGroup) railGroup.textContent = group.name;
   const railMeta = app.querySelector?.('.rail-meta');
   if (railMeta) {
-    railMeta.innerHTML = `${project.status === 'published' ? `已发布 ${esc(project.promptVersion || '')}` : '草拟中'}<br />${esc(store.groups.find(g => g.id === group.id)?.role || me.role || '')}`;
+    railMeta.innerHTML = `${railStatusText(project)}<br />${esc(store.groups.find(g => g.id === group.id)?.role || me.role || '')}`;
   }
   const topTitle = app.querySelector?.('.topbar .t-title');
   if (topTitle) {
@@ -588,7 +621,6 @@ function renderGroups() {
         };
         const res = await api.createGroup(payload);
         groupId = res.group.id;
-        await api.split(groupId).catch(() => {});
       } else {
         const res = await api.joinGroup({ code: String(fd.get('code') || '').trim() });
         groupId = res.group.id;
@@ -754,7 +786,7 @@ function renderWorkspace() {
             </a>`).join('')}
         </nav>
         <div class="rail-foot">
-          <div class="rail-meta">${project.status === 'published' ? `已发布 ${esc(project.promptVersion || '')}` : '草拟中'}<br />${esc(store.groups.find(g => g.id === group.id)?.role || me.role || '')}</div>
+          <div class="rail-meta">${railStatusText(project)}<br />${esc(store.groups.find(g => g.id === group.id)?.role || me.role || '')}</div>
           <div class="rail-user">
             <span class="avatar ${me.isLeader ? 'leader' : ''}" aria-hidden="true">${esc(me.name.slice(0, 1))}</span>
             <span class="who"><b>${esc(me.name)}${me.isLeader ? ' · 组长' : ''}</b><span>${esc(store.user?.email || '')}</span></span>

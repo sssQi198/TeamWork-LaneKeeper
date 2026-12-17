@@ -23,9 +23,10 @@ export function extras(group, { approvals, submissions, tasks }) {
     }
   }
 
+  const unassigned = tasks.filter(t => !t.ownerId).length;
   return {
-    canPublish: approvals.ready && group.status !== 'published' && tasks.length > 0,
-    counts: { failing, warning, unchecked },
+    canPublish: approvals.ready && group.status !== 'published' && tasks.length > 0 && unassigned === 0,
+    counts: { failing, warning, unchecked, unassigned },
     reminder: { level: reminderLevel, label: reminderLabel, deadline: group.deadline || null }
   };
 }

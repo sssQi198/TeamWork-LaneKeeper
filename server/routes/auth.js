@@ -2,6 +2,7 @@
 import { requireUser, createSession, destroySession, publicUser } from '../auth.js';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
 import { bad, conflict, readJson, sendJson, clientIp, unauthorized } from '../lib/http.js';
+import { effectiveGroupStatus } from '../model.js';
 
 /* Simple in-memory throttling for auth endpoints: 10 attempts / 10 minutes / IP. */
 const attempts = new Map();
@@ -107,7 +108,7 @@ export async function me(req, res) {
   const groups = memberships
     .map(m => {
       const g = db.groupById(m.groupId);
-      return g ? { id: g.id, name: g.name, status: g.status, role: m.role, leader: g.leaderId === user.id } : null;
+      return g ? { id: g.id, name: g.name, status: effectiveGroupStatus(g), role: m.role, leader: g.leaderId === user.id } : null;
     })
     .filter(Boolean);
   sendJson(res, 200, { user: publicUser(user), groups });

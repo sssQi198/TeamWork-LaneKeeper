@@ -102,6 +102,13 @@ export function setSnap(snap) {
   snap.messages = mergeMessages(previous, snap.messages);
   store.snap = snap;
   store.reminder = snap.reminder || null;
+  if (Array.isArray(store.groups)) {
+    const listed = store.groups.find(g => g.id === snap.group.id);
+    if (listed) {
+      listed.name = snap.group.name;
+      if (snap.project?.status) listed.status = snap.project.status;
+    }
+  }
   snapEpoch += 1;
   emit();
 }

@@ -851,10 +851,19 @@ function deliveryView(entry) {
 }
 
 function linkify(text) {
-  return text
-    .replace(/@(管家|[\u4e00-\u9fa5A-Za-z0-9_]+)/g, '<b style="color:var(--action)">@$1</b>')
-    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+  const codeSpans = [];
+  let html = text.replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSpans.length;
+    codeSpans.push(`<code>${code}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+  html = html
+    .replace(/^#{1,3}\s+(.+)$/gm, '<strong class="md-h">$1</strong>')
+    .replace(/^\s*[-*]\s+/gm, '• ')
+    .replace(/\*\*([^*\n]+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/@(管家|[\u4e00-\u9fa5A-Za-z0-9_]+)/g, '<b class="mention">@$1</b>')
     .replace(/\n/g, '<br>');
+  return html.replace(/\u0000CODE(\d+)\u0000/g, (_, idx) => codeSpans[Number(idx)] || '');
 }
 
 /* ── task editor modal ─────────────────────────────────────── */

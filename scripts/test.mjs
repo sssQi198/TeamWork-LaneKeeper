@@ -191,6 +191,22 @@ async function main() {
   const leaked = await main.memberC.get(`/api/groups/${gid}/tasks/nope/prompt`);
   ok('missing prompt is 404', leaked.status === 404);
 
+  // Starting a new round archives round 1 and auto-splits tasks for current members
+  const round2 = await leader.post(`/api/groups/${gid}/rounds`, {
+    repo: '',
+    brief: '第二轮迭代：完善提交检查与自动化测试，下周交付并补充使用说明。',
+    deadline
+  });
+  ok(
+    'startRound auto-splits unclaimed tasks matching member count',
+    round2.status === 200
+      && round2.data?.rounds?.length === 1
+      && round2.data?.snapshot?.project?.status === 'planning'
+      && round2.data?.snapshot?.tasks?.length === 3
+      && round2.data.snapshot.tasks.every(t => t.ownerId === null),
+    `tasks=${round2.data?.snapshot?.tasks?.length}, status=${round2.data?.snapshot?.project?.status}`
+  );
+
   // 4 members in a group originally created with planSize=3 must resplit into 4 tasks
   const created4 = await leader.post('/api/groups', { name: '四人小组', brief, deadline, planSize: 3, repo: '' });
   ok('create group with planSize 3', created4.status === 201 && created4.data?.snapshot?.tasks?.length === 3);

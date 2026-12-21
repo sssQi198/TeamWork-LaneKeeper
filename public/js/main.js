@@ -793,7 +793,7 @@ function renderWorkspace() {
           </div>
           <div class="rail-actions">
             <button class="btn ghost sm grow" type="button" data-shell="switch">${icon('board', 12)}切换小组</button>
-            <button class="btn ghost sm" type="button" data-shell="logout" title="退出登录">${icon('logout', 12)}</button>
+            <button class="btn ghost sm" type="button" data-shell="logout" title="退出登录">${icon('logout', 12)}退出</button>
           </div>
         </div>
       </aside>

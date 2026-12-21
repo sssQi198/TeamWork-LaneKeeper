@@ -2,6 +2,7 @@ import { db, newId } from '../db.js';
 import { requireUser } from '../auth.js';
 import { bad, conflict, sendJson, readJson } from '../lib/http.js';
 import { groupOf, leaderCheck, snapshot, validateBrief, validateDeadline } from '../model.js';
+import { splitBrief } from '../splitter.js';
 
 /** 仓库必须是 owner/repo，不带网址，最多 120 字；留空表示这一轮先不设仓库。 */
 function validateRepo(value) {
@@ -26,6 +27,9 @@ export async function startRound(req, res, groupId) {
   const deadline = validateDeadline(body.deadline);
 
   const now = new Date().toISOString();
+
+  const members = db.membersOf(group.id);
+  const slots = Math.max(1, members.length || group.planSize || 1);
 
   // The published check and the archived snapshot both happen inside the write
   // queue, against the latest committed group, so two concurrent starts can't
@@ -53,6 +57,7 @@ export async function startRound(req, res, groupId) {
 
     g.rounds = [...rounds, archived];
     g.status = 'planning';
+    g.planSize = slots;
     g.repo = repo;
     g.brief = brief;
     g.deadline = deadline;
@@ -63,11 +68,33 @@ export async function startRound(req, res, groupId) {
     return { savedGroup: g, round: archived };
   });
 
-  // 清空活动轮的任务、提交与确认；成员、邀请码、群聊都保留。
+  // 按当前成员数自动拆出新一轮的初始任务（未认领）；清空旧提交与确认，成员与群聊保留。
+  const split = splitBrief({
+    brief,
+    members: members.map(m => ({ ...m, leader: m.userId === savedGroup.leaderId })),
+    projectName: savedGroup.projectName || savedGroup.name,
+    slots
+  });
+  const newTasks = split.tasks.map((t, i) => ({
+    id: newId('t'),
+    groupId: group.id,
+    ownerId: t.ownerId ?? null,
+    title: t.title,
+    goal: t.goal,
+    area: t.area,
+    files: t.files,
+    acceptance: t.acceptance,
+    dependencyIds: Array.isArray(t.dependencyIds) ? t.dependencyIds.filter(id => typeof id === 'string' && id.length > 0) : [],
+    order: i,
+    drift: null,
+    updatedAt: now
+  }));
+
   await db.updateTasks(tasks => {
     for (let i = tasks.length - 1; i >= 0; i--) {
       if (tasks[i].groupId === group.id) tasks.splice(i, 1);
     }
+    for (const t of newTasks) tasks.push(t);
   });
   await db.updateSubmissions(submissions => {
     for (let i = submissions.length - 1; i >= 0; i--) {
@@ -87,7 +114,7 @@ export async function startRound(req, res, groupId) {
       groupId: group.id,
       userId: 'agent',
       authorName: '管家',
-      text: `第 ${round.number + 1} 轮开始：旧仓库「${oldRepo}」，新仓库「${newRepo}」。`,
+      text: `第 ${round.number + 1} 轮开始：旧仓库「${oldRepo}」，新仓库「${newRepo}」。已按 ${slots} 人自动拆成 ${newTasks.length} 份任务，请组员在分工板认领自己的那份。`,
       createdAt: now
     }
   ]);

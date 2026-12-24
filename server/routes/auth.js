@@ -1,7 +1,8 @@
 ﻿import { db, newId } from '../db.js';
 import { requireUser, createSession, destroySession, publicUser } from '../auth.js';
 import { hashPassword, verifyPassword } from '../lib/crypto.js';
-import { bad, conflict, readJson, sendJson, clientIp, unauthorized } from '../lib/http.js';
+import { bad, conflict, forbidden, readJson, sendJson, clientIp, unauthorized } from '../lib/http.js';
+import { config } from '../config.js';
 import { effectiveGroupStatus } from '../model.js';
 
 /* Simple in-memory throttling for auth endpoints: 10 attempts / 10 minutes / IP. */
@@ -26,29 +27,30 @@ function normalizeEmail(value) {
 
 function validateRegister(body) {
   const name = String(body.name || '').trim();
-  const email = normalizeEmail(body.email);
+  const email = normalizeEmail(body.account ?? body.email);
   const password = String(body.password || '');
   const role = String(body.role || '').trim().slice(0, 24);
   if (name.length < 1) throw bad('填一下你的名字', 'name_required');
   if (name.length > 24) throw bad('名字最多 24 个字', 'name_too_long');
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('邮箱格式不对', 'bad_email');
+  if (email.length < 1 || email.length > 64 || /\s/.test(email)) throw bad('账号名格式不对', 'bad_email');
   if (password.length < 8) throw bad('密码至少 8 位', 'password_too_short');
   if (password.length > 200) throw bad('密码太长了', 'password_too_long');
   return { name, email, password, role };
 }
 
 export async function register(req, res) {
+  if (!config.allowPublicRegister) throw forbidden('新用户注册已关闭，请联系管理员获取账号');
   throttle(clientIp(req));
   const body = await readJson(req);
   const { name, email, password, role } = validateRegister(body);
 
   const seen = db.users().find(u => u.email === email);
-  if (seen && !seen.pending) throw conflict('这个邮箱已经注册过了，直接登录', 'email_taken');
+  if (seen && !seen.pending) throw conflict('这个账号名已经被使用，直接登录', 'email_taken');
 
   const passwordHash = await hashPassword(password);
   const user = await db.updateUsers(users => {
     const existing = users.find(u => u.email === email);
-    if (existing && !existing.pending) throw conflict('这个邮箱已经注册过了，直接登录', 'email_taken');
+    if (existing && !existing.pending) throw conflict('这个账号名已经被使用，直接登录', 'email_taken');
     if (existing && existing.pending) {
       // claim an invited seat: keep the same id so group memberships stay valid
       existing.name = name;
@@ -80,20 +82,20 @@ export async function register(req, res) {
       }
     });
   }
-  await createSession(res, user.id);
+  await createSession(res, user.id, req);
   sendJson(res, 201, { user: publicUser(user) });
 }
 
 export async function login(req, res) {
   throttle(clientIp(req));
   const body = await readJson(req);
-  const email = normalizeEmail(body.email);
+  const email = normalizeEmail(body.account ?? body.email);
   const password = String(body.password || '');
   const user = db.users().find(u => u.email === email);
-  if (!user || user.pending || !user.passwordHash) throw unauthorized('邮箱或密码不对');
+  if (!user || user.pending || !user.passwordHash) throw unauthorized('账号名或密码不对');
   const ok = await verifyPassword(password, user.passwordHash);
-  if (!ok) throw unauthorized('邮箱或密码不对');
-  await createSession(res, user.id);
+  if (!ok) throw unauthorized('账号名或密码不对');
+  await createSession(res, user.id, req);
   sendJson(res, 200, { user: publicUser(user) });
 }
 

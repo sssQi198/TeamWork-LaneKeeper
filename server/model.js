@@ -218,7 +218,6 @@ export function snapshot(user, groupId) {
 
 export function validateBrief(brief) {
   const text = String(brief || '').trim();
-  if (text.length < 20) throw bad('作业要求太短了，至少写 20 个字', 'brief_too_short');
   if (text.length > 20000) throw bad('作业要求太长了，控制在 2 万字以内', 'brief_too_long');
   return text;
 }

@@ -191,20 +191,28 @@ async function main() {
   const leaked = await main.memberC.get(`/api/groups/${gid}/tasks/nope/prompt`);
   ok('missing prompt is 404', leaked.status === 404);
 
-  // Starting a new round archives round 1 and auto-splits tasks for current members
+  // Starting a new round archives round 1 and auto-splits tasks for current members (brief is optional)
   const round2 = await leader.post(`/api/groups/${gid}/rounds`, {
     repo: '',
-    brief: '第二轮迭代：完善提交检查与自动化测试，下周交付并补充使用说明。',
+    brief: '',
     deadline
   });
   ok(
-    'startRound auto-splits unclaimed tasks matching member count',
+    'startRound accepts empty brief and auto-splits unclaimed tasks matching member count',
     round2.status === 200
       && round2.data?.rounds?.length === 1
       && round2.data?.snapshot?.project?.status === 'planning'
       && round2.data?.snapshot?.tasks?.length === 3
       && round2.data.snapshot.tasks.every(t => t.ownerId === null),
     `tasks=${round2.data?.snapshot?.tasks?.length}, status=${round2.data?.snapshot?.project?.status}`
+  );
+
+  // Creating a group without brief succeeds and splits according to planSize
+  const noBriefGroup = await leader.post('/api/groups', { name: '无文本要求小组', deadline, planSize: 3, repo: '' });
+  ok(
+    'createGroup succeeds without brief and splits 3 tasks',
+    noBriefGroup.status === 201 && noBriefGroup.data?.snapshot?.tasks?.length === 3 && noBriefGroup.data?.snapshot?.project?.brief === '',
+    `status=${noBriefGroup.status}, tasks=${noBriefGroup.data?.snapshot?.tasks?.length}`
   );
 
   // 4 members in a group originally created with planSize=3 must resplit into 4 tasks

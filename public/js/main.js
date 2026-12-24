@@ -429,7 +429,6 @@ function render() {
 
 /* auth screen */
 function renderAuth() {
-  const signup = store.authTab !== 'login';
   app.innerHTML = `
     <div class="auth">
       <aside class="auth-side">
@@ -469,47 +468,28 @@ function renderAuth() {
       </aside>
       <main class="auth-main">
         <div class="auth-card">
-          <h2>${signup ? '注册' : '登录'}</h2>
-          <p class="sub">${signup ? '组员注册后用邀请码加入；新建小组的人自动成为组长。' : '用邮箱登录。第一次使用先注册。'}</p>
-          <div class="tabs" role="tablist">
-            <button type="button" data-auth-tab="login" class="${!signup ? 'on' : ''}">登录</button>
-            <button type="button" data-auth-tab="register" class="${signup ? 'on' : ''}">注册</button>
-          </div>
-          <form class="auth-form ${!signup ? 'on' : ''}" data-auth-form="login">
-            <div class="field"><label>邮箱</label><input class="input" name="email" type="email" autocomplete="username" required /></div>
+          <h2>登录</h2>
+          <p class="sub">用账号名和密码登录。</p>
+          <form class="auth-form on" data-auth-form="login">
+            <div class="field"><label>账号名</label><input class="input" name="email" type="text" autocomplete="username" placeholder="输入账号名" required /></div>
             <div class="field"><label>密码</label><input class="input" name="password" type="password" autocomplete="current-password" required minlength="8" /></div>
             <div class="error-text" hidden></div>
             <button class="btn action auth-submit" type="submit">登录</button>
-          </form>
-          <form class="auth-form ${signup ? 'on' : ''}" data-auth-form="register">
-            <div class="field"><label>名字</label><input class="input" name="name" required maxlength="24" autocomplete="name" /></div>
-            <div class="field"><label>邮箱</label><input class="input" name="email" type="email" autocomplete="username" required /></div>
-            <div class="field"><label>分工 <span class="hint">选填</span></label><input class="input" name="role" maxlength="24" placeholder="例：前端 / UI" /></div>
-            <div class="field"><label>密码 <span class="hint">至少 8 位</span></label><input class="input" name="password" type="password" autocomplete="new-password" required minlength="8" /></div>
-            <div class="error-text" hidden></div>
-            <button class="btn action auth-submit" type="submit">注册</button>
           </form>
           <p class="auth-legal">继续即表示你同意只在这个小组内使用彼此的数据。密码只保存哈希，不保存明文。</p>
         </div>
       </main>
     </div>`;
 
-  app.querySelectorAll('[data-auth-tab]').forEach(b => b.addEventListener('click', () => {
-    store.authTab = b.dataset.authTab;
-    renderAuth();
-  }));
   app.querySelectorAll('[data-auth-form]').forEach(form => form.addEventListener('submit', async e => {
     e.preventDefault();
-    const kind = form.dataset.authForm;
     const fd = new FormData(form);
     const errBox = form.querySelector('.error-text');
     errBox.hidden = true;
     const btn = form.querySelector('button[type="submit"]');
     btn.disabled = true;
     try {
-      const res = kind === 'login'
-        ? await api.login({ email: fd.get('email'), password: fd.get('password') })
-        : await api.register({ name: fd.get('name'), email: fd.get('email'), role: fd.get('role'), password: fd.get('password') });
+      const res = await api.login({ email: fd.get('email'), password: fd.get('password') });
       store.user = res.user;
       const me = await api.me();
       store.groups = me.groups || [];
@@ -572,12 +552,11 @@ function renderGroups() {
           <div class="picker-card-body">
             <form class="${store.pickTab === 'join' ? 'auth-form' : 'auth-form on'}" data-pick-form="create">
               <div class="field"><label>小组名称</label><input class="input" name="name" required maxlength="40" placeholder="例：第 5 组 · 作业管家" /></div>
-              <div class="field"><label>作业要求 <span class="hint">粘贴原始要求，至少 20 字</span></label><textarea class="textarea" name="brief" rows="5" required placeholder="把老师给的作业要求整段粘贴进来…"></textarea></div>
               <div class="row">
                 <div class="field grow"><label>截止时间</label><input class="input" type="datetime-local" name="deadline" /></div>
                 <div class="field" style="width:120px"><label>计划人数</label><input class="input mono" type="number" min="1" max="12" name="planSize" value="5" /></div>
               </div>
-              <div class="field"><label>公开仓库 <span class="hint">选填，之后也能填</span></label><input class="input mono" name="repo" placeholder="owner/repo" /></div>
+              <div class="field"><label>公开仓库 <span class="hint">owner/repo，主要要求可通过仓库交给管家</span></label><input class="input mono" name="repo" placeholder="owner/repo" /></div>
               <div class="error-text" hidden></div>
               <button class="btn action wide" type="submit">创建小组</button>
             </form>
@@ -614,7 +593,6 @@ function renderGroups() {
       if (kind === 'create') {
         const payload = {
           name: String(fd.get('name') || '').trim(),
-          brief: String(fd.get('brief') || '').trim(),
           deadline: fd.get('deadline') ? new Date(String(fd.get('deadline'))).toISOString() : null,
           planSize: Number(fd.get('planSize')) || 5,
           repo: String(fd.get('repo') || '').trim()

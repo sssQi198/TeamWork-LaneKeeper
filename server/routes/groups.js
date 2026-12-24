@@ -183,7 +183,7 @@ export async function addMember(req, res, groupId) {
   const email = String(body.email || '').trim().toLowerCase();
 
   if (email) {
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw bad('邮箱格式不对');
+    if (email.length > 64 || /\s/.test(email)) throw bad('账号名格式不对');
     const existingUser = db.users().find(u => u.email === email);
     if (existingUser) {
       const member = { id: newId('m'), groupId: group.id, userId: existingUser.id, name: existingUser.name, role, joinedAt: new Date().toISOString() };

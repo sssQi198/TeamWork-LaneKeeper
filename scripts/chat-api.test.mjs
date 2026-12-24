@@ -79,7 +79,7 @@ async function startServer(t) {
   child = spawn(process.execPath, ['--input-type=module', '-e', bootstrap], {
     cwd: root,
     stdio: ['ignore', 'ignore', 'inherit'],
-    env: { ...process.env, DATA_DIR: dir, SESSION_SECRET: secret, PORT: '0', HOST: '127.0.0.1', CHAT_TEST_READY: ready }
+    env: { ...process.env, DATA_DIR: dir, SESSION_SECRET: secret, PORT: '0', HOST: '127.0.0.1', CHAT_TEST_READY: ready, ALLOW_PUBLIC_REGISTER: 'true' }
   });
   let spawnError;
   child.on('error', error => { spawnError = error; });

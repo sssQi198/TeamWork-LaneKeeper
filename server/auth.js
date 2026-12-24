@@ -6,7 +6,17 @@ import { setCookie } from './lib/http.js';
 
 const COOKIE = 'lk_session';
 
-export async function createSession(res, userId) {
+function isHttpsRequest(req) {
+  if (!req) return /^https:/.test(config.publicOrigin);
+  if (req.socket?.encrypted) return true;
+  const proto = String(req.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  if (proto === 'https') return true;
+  const origin = String(req.headers?.origin || '').trim().toLowerCase();
+  if (origin.startsWith('https://')) return true;
+  return false;
+}
+
+export async function createSession(res, userId, req) {
   const id = randomToken(32);
   const now = Date.now();
   await db.updateSessions(sessions => {
@@ -22,7 +32,7 @@ export async function createSession(res, userId) {
   });
   setCookie(res, COOKIE, signSession(id, config.sessionSecret), {
     maxAge: config.sessionTtlDays * 86400,
-    secure: /^https:/.test(config.publicOrigin)
+    secure: isHttpsRequest(req)
   });
   return id;
 }

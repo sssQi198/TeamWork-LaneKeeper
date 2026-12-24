@@ -92,6 +92,7 @@ export const config = {
   port: intEnv('PORT', 8787),
   host: env('HOST', '127.0.0.1'),
   publicOrigin: env('PUBLIC_ORIGIN', ''),
+  allowPublicRegister: env('ALLOW_PUBLIC_REGISTER', 'false').toLowerCase() === 'true',
   sessionSecret: loadSecret(),
   sessionTtlDays: intEnv('SESSION_TTL_DAYS', 30),
   llm: {

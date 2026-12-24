@@ -151,6 +151,7 @@ export function boardView(snap) {
             </aside>
           </div>
 
+          ${project.brief ? `
           <details class="brief">
             <summary>
               ${icon('doc', 13)}
@@ -159,7 +160,7 @@ export function boardView(snap) {
               <span class="chev chev-open">${esc(project.brief.length)} 字 · 收起</span>
             </summary>
             <div class="brief-body"><pre>${esc(project.brief)}</pre></div>
-          </details>
+          </details>` : ''}
         </div>
 
         <div class="board-summary-foot">
@@ -232,11 +233,7 @@ function taskView(snap, task, { published }) {
       <div class="task-content">
         <p class="task-goal">${esc(task.goal || '还没有写目标')}</p>
         ${task.drift ? `<div class="task-flag">${icon('alert', 12)}${esc(task.drift)}</div>` : ''}
-        <div class="task-meta">
-          ${(task.files || []).slice(0, 4).map(f => `<span class="chip">${esc(f)}</span>`).join('')}
-          ${(task.files || []).length > 4 ? `<span class="chip">+${task.files.length - 4}</span>` : ''}
-          ${deps.length ? `<span class="chip">依赖 ${esc(deps.join('、'))}</span>` : ''}
-        </div>
+        ${deps.length ? `<div class="task-meta"><span class="chip">依赖 ${esc(deps.join('、'))}</span></div>` : ''}
         <div class="task-body">
           <div class="grid">
             <div>
@@ -350,13 +347,13 @@ export function teamView(snap) {
     <section>
       <div class="page-head">
         <h1>小组</h1>
-        <p>成员、邀请码与拆分。第一个注册并登录小组的人是组长；组员用邀请码加入。</p>
+        <p>成员、邀请码与拆分。创建小组的人是组长；组员登录后用邀请码加入。</p>
       </div>
 
       <div class="panel">
         <div class="panel-head">
           <h2>邀请成员</h2>
-          <span class="tiny muted">把邀请码发给他们，注册登录后在「选择小组」页点“加入小组”</span>
+          <span class="tiny muted">把邀请码发给组员，登录后在「选择小组」页点“加入小组”</span>
         </div>
         <div class="panel-body">
           <div class="invite">
@@ -384,7 +381,7 @@ export function teamView(snap) {
               <div class="member">
                 <span class="avatar ${isLeaderMember ? 'leader' : ''}" aria-hidden="true">${esc(m.name.slice(0, 1))}</span>
                 <div class="m-main">
-                  <b>${esc(m.name)}${isLeaderMember ? roleBadge(true) : ''}${m.id === me.id ? '<span class="status-pill mine">● 我</span>' : ''}${m.placeholder ? '<span class="tag">未注册</span>' : ''}${m.pending ? '<span class="tag">待注册</span>' : ''}</b>
+                  <b>${esc(m.name)}${isLeaderMember ? roleBadge(true) : ''}${m.id === me.id ? '<span class="status-pill mine">● 我</span>' : ''}${m.placeholder ? '<span class="tag">未绑定账号</span>' : ''}${m.pending ? '<span class="tag">待激活</span>' : ''}</b>
                   <span class="m-sub">${esc(m.role)}${m.userId && !m.pending ? '' : ' · 还没有账号'}</span>
                 </div>
                 <div class="m-side">
@@ -400,7 +397,7 @@ export function teamView(snap) {
           <form class="add-member" data-form="add-member">
             <div class="field" style="margin:0"><label>名字</label><input class="input" name="name" required maxlength="24" /></div>
             <div class="field" style="margin:0"><label>分工</label><input class="input" name="role" placeholder="例：前端" maxlength="24" /></div>
-            <div class="field" style="margin:0"><label>邮箱 <span class="hint">选填，用于绑定账号</span></label><input class="input" name="email" type="email" /></div>
+            <div class="field" style="margin:0"><label>账号名 <span class="hint">选填，用于绑定账号</span></label><input class="input" name="email" type="text" placeholder="输入账号名" /></div>
             <button class="btn action" type="submit">${icon('plus', 12)}添加成员</button>
           </form>` : ''}
       </div>
@@ -462,7 +459,7 @@ function roundRow(r) {
     + '<span>截止 ' + esc(deadlineText) + '</span>'
     + version
     + '</div>'
-    + '<details class="round-brief"><summary>作业要求</summary><pre>' + esc(r.brief || '') + '</pre></details>'
+    + (r.brief ? '<details class="round-brief"><summary>作业要求</summary><pre>' + esc(r.brief) + '</pre></details>' : '')
     + '</div>';
 }
 
@@ -1097,7 +1094,7 @@ async function handleAction(action, e) {
         sub: '当前任务和提交会归档。成员和群聊还在。',
         body: `
           <div class="field"><label>新仓库 <span class="hint">owner/repo，可以先留空</span></label><input class="input mono" data-f="repo" placeholder="owner/repo" /></div>
-          <div class="field"><label>新作业要求 <span class="hint">至少 20 个字</span></label><textarea class="textarea" data-f="brief" rows="5"></textarea></div>
+          <div class="field"><label>新作业要求 <span class="hint">选填，主要要求可通过 GitHub 仓库交给管家</span></label><textarea class="textarea" data-f="brief" rows="4" placeholder="可留空"></textarea></div>
           <div class="field"><label>新截止时间 <span class="hint">可以先不填</span></label><input class="input" data-f="deadline" type="datetime-local" /></div>`,
         actions: [
           { label: '取消', onClick: ({ close }) => close() },
